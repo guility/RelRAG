@@ -1,0 +1,10 @@
+# Local credentials and Compose overrides
+.env
+docker-compose.override.yml
+*.pem
+seaweed-license.json
+
+# Python test/runtime artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/

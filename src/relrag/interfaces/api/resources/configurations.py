@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import falcon.asgi
 
+from relrag.application.use_cases.embedding_validation import SUPPORTED_HNSW_DIMENSIONS
 from relrag.domain.entities import Configuration
 from relrag.domain.value_objects import ChunkingStrategy
 from relrag.interfaces.api.resources.models import DEFAULT_MODEL_DIMENSIONS
@@ -62,6 +63,13 @@ class ConfigurationsResource:
         except (KeyError, ValueError) as e:
             resp.status = falcon.HTTP_400
             resp.media = {"error": str(e)}
+            return
+
+        if embedding_dimensions not in SUPPORTED_HNSW_DIMENSIONS:
+            resp.status = falcon.HTTP_400
+            resp.media = {
+                "error": "This prototype has HNSW indexes for dimensions 1024, 1536, and 2048"
+            }
             return
 
         config = Configuration(

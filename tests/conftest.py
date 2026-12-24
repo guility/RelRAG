@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 
 from relrag.application.dto.chunking_config import ChunkingConfig
+from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
+from relrag.application.search_timing import SearchTiming
 from relrag.domain.entities import (
     Chunk,
     Collection,
@@ -21,7 +23,6 @@ from relrag.domain.entities import (
     Role,
 )
 from relrag.domain.value_objects import ChunkingStrategy
-
 
 # --- Fake repositories ---
 
@@ -184,10 +185,11 @@ class FakeChunkRepository:
             self._by_pack[c.pack_id].sort(key=lambda x: x.position)
         return chunks
 
-    async def delete_by_pack_id(self, pack_id: UUID) -> None:
-        for c in self._by_pack.get(pack_id, []):
+    async def delete_by_pack_id(self, pack_id: UUID) -> list[ChunkIdentity]:
+        deleted = self._by_pack.pop(pack_id, [])
+        for c in deleted:
             self._by_id.pop(c.id, None)
-        self._by_pack.pop(pack_id, None)
+        return [ChunkIdentity(c.id, c.position, c.content, c.source_location) for c in deleted]
 
     async def get_by_pack_id(self, pack_id: UUID) -> list[Chunk]:
         return sorted(
@@ -197,13 +199,23 @@ class FakeChunkRepository:
 
     async def search(
         self,
-        collection_id: UUID,
         query_embedding: list[float],
+        collection_id: UUID | None = None,
         query_fts: str | None = None,
-        vector_weight: float = 0.7,
-        fts_weight: float = 0.3,
+        vector_weight: float = 0.6,
+        fts_weight: float = 0.25,
+        trigram_weight: float = 0.15,
         limit: int = 10,
-        property_filters: dict[str, str] | None = None,
+        candidate_limit: int = 100,
+        fusion: str = "rrf",
+        retrieval_mode: str = "hybrid",
+        rrf_k: int = 60,
+        trigram_threshold: float = 0.6,
+        trigram_mode: str = "word_similarity",
+        property_filters: dict[str, object] | None = None,
+        collection_ids: list[UUID] | None = None,
+        ef_search: int | None = None,
+        timing: SearchTiming | None = None,
     ) -> list[dict]:
         return self._search_results[:limit]
 
@@ -211,7 +223,7 @@ class FakeChunkRepository:
 class FakeConfigurationRepository:
     """In-memory configuration repository."""
 
-    def __init__(self, collections_repo: "FakeCollectionRepository | None" = None) -> None:
+    def __init__(self, collections_repo: FakeCollectionRepository | None = None) -> None:
         self._by_id: dict[UUID, Configuration] = {}
         self._by_collection: dict[UUID, Configuration] = {}
         self._collections_repo = collections_repo
@@ -433,6 +445,11 @@ class FakeUnitOfWork:
         self.permissions = FakePermissionRepository()
         self.roles = FakeRoleRepository()
         self.properties = FakePropertyRepository()
+
+    async def lock_index_target(
+        self, collection_id: UUID, source_hash: bytes, pack_id: UUID | None
+    ) -> None:
+        pass
 
     async def commit(self) -> None:
         pass

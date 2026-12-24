@@ -4,7 +4,9 @@ import csv
 import io
 from pathlib import Path
 
-from relrag.domain.value_objects import PropertyType
+from openpyxl.utils import get_column_letter
+
+from relrag.domain.value_objects import PropertyType, SourceSegment
 from relrag.infrastructure.document_parsers.base import ParseResult
 from relrag.infrastructure.document_parsers.metadata_keys import (
     normalize_value_for_storage,
@@ -38,15 +40,40 @@ def parse_csv_tsv(data: bytes, filename: str | None = None, delimiter: str = ","
     reader = csv.reader(io.StringIO(decoded), delimiter=delimiter)
     rows = list(reader)
     lines: list[str] = []
-    for row in rows:
-        lines.append(" ".join(cell.strip() for cell in row if cell.strip()))
+    source_segments: list[SourceSegment] = []
+    offset = 0
+    for row_number, row in enumerate(rows, start=1):
+        populated = [
+            (column_number, cell.strip())
+            for column_number, cell in enumerate(row, start=1)
+            if cell.strip()
+        ]
+        line = " ".join(cell for _, cell in populated)
+        lines.append(line)
+        if populated:
+            source_segments.append(
+                SourceSegment(
+                    start=offset,
+                    end=offset + len(line),
+                    location={
+                        "version": 1,
+                        "type": "spreadsheet_range",
+                        "sheet": "CSV",
+                        "range": (
+                            f"{get_column_letter(populated[0][0])}{row_number}:"
+                            f"{get_column_letter(populated[-1][0])}{row_number}"
+                        ),
+                    },
+                )
+            )
+        offset += len(line) + 1
     text = "\n".join(lines)
     properties: dict[str, tuple[str, PropertyType]] = {}
     if filename:
         p = Path(filename)
         properties["source_file_name"] = (normalize_value_for_storage(p.name), PropertyType.STRING)
         properties["source_file_type"] = (normalize_value_for_storage("csv" if delimiter == "," else "tsv"), PropertyType.STRING)
-    return ParseResult(text=text, properties=properties)
+    return ParseResult(text=text, properties=properties, source_segments=source_segments)
 
 
 def parse_txt(data: bytes, filename: str | None = None) -> ParseResult:

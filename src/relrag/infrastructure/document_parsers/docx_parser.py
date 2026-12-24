@@ -2,14 +2,17 @@
 
 import io
 from pathlib import Path
-
 from zipfile import BadZipFile
 
 from docx import Document as DocxDocument
 from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml.table import CT_Tbl
+from docx.oxml.text.paragraph import CT_P
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from relrag.domain.value_objects import PropertyType
-from relrag.infrastructure.document_parsers.base import ParseResult
+from relrag.infrastructure.document_parsers.base import ParseResult, join_source_parts
 from relrag.infrastructure.document_parsers.metadata_keys import (
     PARSER_KEY_TO_CANONICAL,
     normalize_value_for_storage,
@@ -45,19 +48,46 @@ def parse_docx(data: bytes, filename: str | None = None) -> ParseResult:
         doc = DocxDocument(io.BytesIO(data))
     except (PackageNotFoundError, BadZipFile) as e:
         raise ValueError("Invalid or corrupted docx file") from e
-    paragraphs = [p.text for p in doc.paragraphs if p.text.strip()]
-    tables_text: list[str] = []
-    for table in doc.tables:
-        for row in table.rows:
-            cells = [c.text.strip() for c in row.cells if c.text.strip()]
-            if cells:
-                tables_text.append(" ".join(cells))
-    text = "\n\n".join(paragraphs)
-    if tables_text:
-        text += "\n\n" + "\n".join(tables_text)
+    parts: list[tuple[str, dict[str, object]]] = []
+    paragraph_number = 0
+    table_row_number = 0
+    for child in doc.element.body.iterchildren():
+        if isinstance(child, CT_P):
+            paragraph = Paragraph(child, doc)
+            paragraph_number += 1
+            if paragraph.text.strip():
+                parts.append(
+                    (
+                        paragraph.text,
+                        {
+                            "version": 1,
+                            "type": "docx_paragraph",
+                            "paragraph": paragraph_number,
+                        },
+                    )
+                )
+        elif isinstance(child, CT_Tbl):
+            table = Table(child, doc)
+            for row in table.rows:
+                table_row_number += 1
+                cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                if cells:
+                    parts.append(
+                        (
+                            " ".join(cells),
+                        {
+                            "version": 1,
+                            "type": "docx_table_row",
+                            "row": table_row_number,
+                        },
+                        )
+                    )
+    text, source_segments = join_source_parts(parts)
+    if not text:
+        text = " "
     properties = _map_metadata(doc.core_properties)
     if filename:
         p = Path(filename)
         properties["source_file_name"] = (normalize_value_for_storage(p.name), PropertyType.STRING)
         properties["source_file_type"] = (normalize_value_for_storage("docx"), PropertyType.STRING)
-    return ParseResult(text=text or " ", properties=properties)
+    return ParseResult(text=text, properties=properties, source_segments=source_segments)

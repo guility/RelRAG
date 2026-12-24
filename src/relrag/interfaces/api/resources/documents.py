@@ -180,6 +180,7 @@ class DocumentsResource:
                         collection_id=collection_id,
                         content=parsed.text or " ",
                         properties=props,
+                        source_segments=parsed.source_segments,
                     ),
                 )
                 created.append(_document_to_dict(out))
@@ -285,6 +286,7 @@ class DocumentsStreamResource:
                         collection_id=collection_id,
                         content=parsed.text or " ",
                         properties=props,
+                        source_segments=parsed.source_segments,
                     ),
                 )
                 created.append(_document_to_dict(out))

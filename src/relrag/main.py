@@ -1,10 +1,12 @@
 """Application entry point and composition root."""
 
+import logging
 import sys
 
 import falcon.asgi
 
 from relrag import __version__
+from relrag.application import index_timing
 from relrag.application.use_cases.collection.create_collection import CreateCollectionUseCase
 from relrag.application.use_cases.collection.migrate_collection import MigrateCollectionUseCase
 from relrag.application.use_cases.document.get_document import GetDocumentUseCase
@@ -15,7 +17,7 @@ from relrag.application.use_cases.search.hybrid_search import HybridSearchUseCas
 from relrag.config import get_settings
 from relrag.infrastructure.auth.keycloak_provider import KeycloakProvider
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
-from relrag.infrastructure.embedding.openai_provider import OpenAIEmbeddingProvider
+from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
 from relrag.infrastructure.persistence.postgres.connection import create_pool
 from relrag.infrastructure.persistence.postgres.unit_of_work import (
@@ -23,10 +25,10 @@ from relrag.infrastructure.persistence.postgres.unit_of_work import (
 )
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.middleware.cors import CORSMiddleware
+from relrag.interfaces.api.middleware.passthrough import PassthroughResponse
 from relrag.interfaces.api.middleware.pool_lifespan import PoolLifespanMiddleware
 from relrag.interfaces.api.resources.collections import CollectionResource, CollectionsResource
 from relrag.interfaces.api.resources.configurations import ConfigurationsResource
-from relrag.interfaces.api.resources.models import ModelsResource
 from relrag.interfaces.api.resources.documents import (
     DocumentResource,
     DocumentsResource,
@@ -34,12 +36,18 @@ from relrag.interfaces.api.resources.documents import (
 )
 from relrag.interfaces.api.resources.health import HealthResource
 from relrag.interfaces.api.resources.migrate import MigrateResource
+from relrag.interfaces.api.resources.models import ModelsResource
 from relrag.interfaces.api.resources.permissions import (
     PermissionRevokeResource,
     PermissionsResource,
 )
+from relrag.interfaces.api.resources.private_chat_files import PrivateChatFiles
+from relrag.interfaces.api.resources.private_memories import PrivateMemoriesResource
 from relrag.interfaces.api.resources.property_schema import PropertySchemaResource
+from relrag.interfaces.api.resources.reindex_file import ReindexFileResource
+from relrag.interfaces.api.resources.s3_files import S3FileResource
 from relrag.interfaces.api.resources.search import SearchResource
+from relrag.interfaces.api.resources.vector_store_search import VectorStoreSearchResource
 
 
 def main() -> None:
@@ -50,6 +58,11 @@ def main() -> None:
 def create_relrag_app():
     """Composition root - build Falcon app with all dependencies."""
     settings = get_settings()
+    # Uvicorn configures its own loggers. Route only the sanitized timing
+    # events to stderr when the host has no application logging configured.
+    if not index_timing.log.hasHandlers():
+        index_timing.log.addHandler(logging.StreamHandler())
+        index_timing.log.setLevel(settings.log_level.upper())
     pool = create_pool(settings.database_url)
     uow_factory = create_uow_factory(pool)
 
@@ -65,11 +78,7 @@ def create_relrag_app():
     )
 
     permission_checker = RelRAGPermissionChecker(uow_factory)
-    embedding_provider = OpenAIEmbeddingProvider(
-        base_url=settings.embedding_api_url,
-        api_key=settings.embedding_api_key,
-        model=settings.embedding_model,
-    )
+    embedding_provider = create_embedding_provider(settings)
     chunker = RecursiveChunker()
 
     load_document = LoadDocumentUseCase(
@@ -77,6 +86,7 @@ def create_relrag_app():
         permission_checker=permission_checker,
         chunker=chunker,
         embedding_provider=embedding_provider,
+        document_prefix=settings.embedding_document_prefix,
     )
     get_document = GetDocumentUseCase(
         unit_of_work_factory=uow_factory,
@@ -90,6 +100,7 @@ def create_relrag_app():
         permission_checker=permission_checker,
         chunker=chunker,
         embedding_provider=embedding_provider,
+        document_prefix=settings.embedding_document_prefix,
     )
     assign_permission = AssignPermissionUseCase(
         unit_of_work_factory=uow_factory,
@@ -103,6 +114,10 @@ def create_relrag_app():
         unit_of_work_factory=uow_factory,
         permission_checker=permission_checker,
         embedding_provider=embedding_provider,
+        scope_strategy=settings.search_scope_strategy,
+        query_prefix=settings.embedding_query_prefix,
+        benchmark_secret=settings.relrag_obo_hmac_secret,
+        embedding_space=settings.embedding_space,
     )
 
     documents_resource = DocumentsResource(load_document)
@@ -118,6 +133,17 @@ def create_relrag_app():
     configurations_resource = ConfigurationsResource(uow_factory)
     models_resource = ModelsResource()
     search_resource = SearchResource(hybrid_search)
+    vector_store_search_resource = VectorStoreSearchResource(hybrid_search)
+    s3_file_resource = S3FileResource(pool, permission_checker)
+    private_memories = PrivateMemoriesResource(pool, settings=settings)
+    chat_files = PrivateChatFiles(
+        pool,
+        embedding_provider,
+        chunker,
+        settings.embedding_dimensions,
+        settings=settings,
+        query_prefix=settings.embedding_query_prefix,
+    )
     property_schema_resource = PropertySchemaResource(uow_factory, permission_checker)
     health_resource = HealthResource()
 
@@ -127,8 +153,18 @@ def create_relrag_app():
     app = falcon.asgi.App(
         middleware=[
             CORSMiddleware(cors_origins),
+            PassthroughResponse(),
             PoolLifespanMiddleware(pool),
-            AuthMiddleware(keycloak),
+            AuthMiddleware(
+                keycloak,
+                obo_secret=settings.relrag_obo_hmac_secret,
+                obo_audience=settings.relrag_obo_audience,
+                obo_issuers={
+                    issuer.strip()
+                    for issuer in settings.relrag_obo_issuers.split(",")
+                    if issuer.strip()
+                },
+            ),
         ],
     )
 
@@ -138,7 +174,24 @@ def create_relrag_app():
         resp.status = falcon.HTTP_500
         resp.media = {"title": "500 Internal Server Error"}
 
+    from relrag.domain.exceptions import EmbeddingSpaceMismatch
+    from relrag.infrastructure.embedding.openai_provider import EmbeddingsUnavailable
+
+    async def incompatible(req, resp, ex, params):
+        resp.status = falcon.HTTP_409
+        resp.media = {
+            "error": "embedding_space_mismatch",
+            "detail": "Reindex the affected knowledge base with the current model revision before searching.",
+        }
+
+
+    async def unavailable(req, resp, ex, params):
+        resp.status = falcon.HTTP_503
+        resp.media = {"error": "embeddings_unavailable"}
+
     app.add_error_handler(Exception, log_exception)
+    app.add_error_handler(EmbeddingsUnavailable, unavailable)
+    app.add_error_handler(EmbeddingSpaceMismatch, incompatible)
     app.add_route("/v1/health", health_resource)
     app.add_route("/v1/health/ready", health_resource, suffix="ready")
     app.add_route("/v1/models", models_resource)
@@ -155,6 +208,30 @@ def create_relrag_app():
     )
     app.add_route("/v1/configurations", configurations_resource)
     app.add_route("/v1/collections/{collection_id}/search", search_resource)
+    app.add_route(
+        "/v1/vector_stores/{vector_store_id}/search",
+        vector_store_search_resource,
+    )
+    app.add_route("/v1/external/memories", private_memories)
+    app.add_route("/v1/external/memories/search", private_memories, suffix="search")
+    app.add_route("/v1/external/chat-files/{file_id:uuid}", chat_files)
+    app.add_route("/v1/external/chat-files/{file_id:uuid}/search", chat_files, suffix="search")
+    app.add_route("/v1/external/files/{file_reference}", s3_file_resource)
+    app.add_route(
+        "/v1/external/files/{file_reference}/reindex",
+        ReindexFileResource(pool, permission_checker, load_document),
+    )
+    app.add_route(
+        "/v1/external/files/{file_reference}/content",
+        s3_file_resource,
+        suffix="content",
+    )
+    app.add_route("/v1/collections/{collection_id}/s3/files", s3_file_resource)
+    app.add_route(
+        "/v1/collections/{collection_id}/external/knowledge-memberships",
+        s3_file_resource,
+        suffix="knowledge_memberships",
+    )
     app.add_route(
         "/v1/collections/{collection_id}/property-schema",
         property_schema_resource,

@@ -27,11 +27,11 @@
     <h2>Загрузить документ</h2>
     <div class="hint">
       <strong>Загрузка текста или файлов</strong>
-      <p>Выберите коллекцию и либо вставьте текст, либо приложите файлы (txt, md, csv, tsv, docx, pdf, xlsx, pptx, epub). Метаданные из файлов сохраняются в свойства документа.</p>
+      <p>Выберите коллекцию и либо вставьте текст, либо приложите файлы (txt, md, csv, tsv, doc, docx, pdf, xls, xlsx, pptx, epub, eml, fb2, html и изображения). Файлы .doc и .xls индексируются через временную конверсию в .docx и .xlsx; исходники сохраняются без изменений. Метаданные из файлов сохраняются в свойства документа.</p>
     </div>
     <form id="formDoc">
       <label>Коллекция <select id="collId" required></select></label>
-      <label>Файлы <input type="file" id="fileInput" name="files" multiple accept=".txt,.md,.csv,.tsv,.docx,.pdf,.xlsx,.pptx,.epub"></label>
+      <label>Файлы <input type="file" id="fileInput" name="files" multiple accept=".txt,.md,.csv,.tsv,.doc,.docx,.pdf,.xls,.xlsx,.pptx,.epub,.eml,.fb2,.html,.htm,.png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.gif"></label>
       <label>Или текст <textarea id="docContent" rows="10" placeholder="вставьте текст или выберите файлы выше"></textarea></label>
       <button type="submit" id="btnSubmit">Загрузить</button>
     </form>

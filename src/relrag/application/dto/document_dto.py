@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
+from relrag.domain.value_objects import SourceSegment
+
 
 @dataclass
 class DocumentCreateInput:
@@ -13,6 +15,7 @@ class DocumentCreateInput:
     content: str
     properties: dict[str, tuple[str, str]]  # key -> (value, type)
     source_hash: bytes | None = None
+    source_segments: list[SourceSegment] | None = None
 
 
 @dataclass

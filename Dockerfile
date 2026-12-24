@@ -6,6 +6,11 @@ WORKDIR /app
 ENV UV_NO_DEV=1
 ENV UV_LINK_MODE=copy
 
+# Legacy .doc/.xls files are converted to OOXML before parsing.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libreoffice-nogui \
+    && rm -rf /var/lib/apt/lists/*
+
 # Install dependencies first (better layer caching)
 COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv \

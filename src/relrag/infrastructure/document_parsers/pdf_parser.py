@@ -6,7 +6,7 @@ from pathlib import Path
 from pypdf import PdfReader
 
 from relrag.domain.value_objects import PropertyType
-from relrag.infrastructure.document_parsers.base import ParseResult
+from relrag.infrastructure.document_parsers.base import ParseResult, join_source_parts
 from relrag.infrastructure.document_parsers.metadata_keys import (
     PARSER_KEY_TO_CANONICAL,
     normalize_value_for_storage,
@@ -55,16 +55,18 @@ def parse_pdf(data: bytes, filename: str | None = None) -> ParseResult:
         reader = PdfReader(io.BytesIO(data))
     except Exception as e:
         raise ValueError(f"Invalid or corrupted PDF: {e}") from e
-    parts: list[str] = []
-    for page in reader.pages:
+    parts: list[tuple[str, dict[str, object]]] = []
+    for page_number, page in enumerate(reader.pages, start=1):
         t = page.extract_text()
-        if t:
-            parts.append(t)
-    text = "\n\n".join(parts) if parts else " "
+        if t and t.strip():
+            parts.append((t, {"version": 1, "type": "pdf_page", "page": page_number}))
+    text, source_segments = join_source_parts(parts)
+    if not text:
+        text = " "
     properties = _map_metadata(reader)
     properties["page_count"] = (str(len(reader.pages)), PropertyType.INT)
     if filename:
         p = Path(filename)
         properties["source_file_name"] = (normalize_value_for_storage(p.name), PropertyType.STRING)
         properties["source_file_type"] = (normalize_value_for_storage("pdf"), PropertyType.STRING)
-    return ParseResult(text=text, properties=properties)
+    return ParseResult(text=text, properties=properties, source_segments=source_segments)

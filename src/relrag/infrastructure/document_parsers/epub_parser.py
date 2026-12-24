@@ -1,8 +1,6 @@
 """Parser for .epub (e-book)."""
 
 import io
-import re
-from html import unescape
 from pathlib import Path
 
 from ebooklib import epub
@@ -34,15 +32,20 @@ def parse_epub(data: bytes, filename: str | None = None) -> ParseResult:
     except Exception as e:
         raise ValueError(f"Invalid or corrupted epub file: {e}") from e
     parts: list[str] = []
-    for item in book.get_items():
+    from relrag.infrastructure.document_parsers.html_parser import _VisibleTextExtractor
+
+    chapters = [book.get_item_with_id(ref[0]) for ref in book.spine] or book.get_items()
+    for item in chapters:
+        if item is None:
+            continue
         if item.get_type() == 9:  # ITEM_DOCUMENT
             try:
                 html = item.get_content().decode("utf-8", errors="replace")
             except Exception:
                 continue
-            text = re.sub(r"<[^>]+>", " ", html)
-            text = unescape(text)
-            text = " ".join(text.split())
+            extractor = _VisibleTextExtractor()
+            extractor.feed(html)
+            text = extractor.text()
             if text:
                 parts.append(text)
     text = "\n\n".join(parts) if parts else " "

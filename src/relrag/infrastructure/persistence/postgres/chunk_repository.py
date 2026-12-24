@@ -1,16 +1,45 @@
 """PostgreSQL chunk repository implementation."""
 
+import json
+import re
+from collections import defaultdict
+from typing import Any
 from uuid import UUID
 
+from pgvector import Vector
 from psycopg import AsyncConnection
 
+from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
+from relrag.application.search_timing import SearchTiming
+from relrag.application.use_cases.embedding_validation import (
+    HALFVEC_HNSW_DIMENSIONS,
+    SUPPORTED_HNSW_DIMENSIONS,
+)
+from relrag.config import get_settings
 from relrag.domain.entities import Chunk
+from relrag.domain.exceptions import EmbeddingSpaceMismatch
+
+
+def _knowledge_terms(query: str) -> tuple[list[str], list[str]]:
+    """Rank exact quoted passages and identifiers within the selected knowledge base."""
+    quotes = re.findall(r'["\u00ab\u201c]([^"\u00bb\u201d]{5,160})["\u00bb\u201d]', query)
+    phrases = sorted(
+        dict.fromkeys(s.strip() for s in quotes if len(s.split()) >= 2), key=len, reverse=True
+    )[:8]
+    codes = dict.fromkeys(
+        word for word in re.findall(r"\w+(?:-\w+)*", query)
+        if (len(word) >= 4 and any(ch.isdigit() for ch in word)
+            and (any(ch.isalpha() for ch in word) or word.isdecimal()))
+        or (len(word) >= 3 and "-" in word and word.isupper())
+    )
+    return phrases, phrases + list(codes)[:6]
 
 
 def _build_property_filter_conditions(
     property_filters: dict[str, object],
+    collection_ids: list[UUID] | None = None,
 ) -> tuple[list[str], list[object]]:
-    """Build SQL AND conditions and params for property filters. Returns (conditions, params)."""
+    """Build SQL AND conditions and params for property filters."""
     conditions: list[str] = []
     params: list[object] = []
     for i, (key, spec) in enumerate(property_filters.items()):
@@ -19,6 +48,21 @@ def _build_property_filter_conditions(
         if isinstance(spec, (bool, int, float, str)):
             spec = {"eq": spec}
         if not isinstance(spec, dict):
+            continue
+        if key == "knowledge_id":
+            values = spec.get("one_of")
+            if "eq" in spec:
+                values = [spec["eq"]]
+            if isinstance(values, list) and values and collection_ids:
+                knowledge_ids = [str(value) for value in values]
+                conditions.append(
+                    "EXISTS (SELECT 1 FROM logical_file lf "
+                    "WHERE lf.document_id = p.document_id "
+                    "AND lf.collection_id = ANY(%s) AND lf.state = 'ready' "
+                    "AND (lf.metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
+                    "OR lf.metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)))"
+                )
+                params.extend([collection_ids, knowledge_ids, knowledge_ids])
             continue
         alias = f"pr{i}"
         if "one_of" in spec:
@@ -29,11 +73,9 @@ def _build_property_filter_conditions(
                     f"WHERE {alias}.document_id = p.document_id "
                     f"AND {alias}.key = %s AND {alias}.value = ANY(%s))"
                 )
-                params.append(key)
-                params.append(vals)
+                params.extend([key, vals])
         elif "gte" in spec or "lte" in spec:
-            gte = spec.get("gte")
-            lte = spec.get("lte")
+            gte, lte = spec.get("gte"), spec.get("lte")
             try:
                 if gte is not None:
                     float(gte)
@@ -44,121 +86,535 @@ def _build_property_filter_conditions(
                 cast = "::date"
             if gte is not None and lte is not None:
                 conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} "
-                    f"WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s "
-                    f"AND {alias}.value{cast} >= %s AND {alias}.value{cast} <= %s)"
+                    f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
+                    f"AND {alias}.key = %s AND {alias}.value{cast} >= %s "
+                    f"AND {alias}.value{cast} <= %s)"
                 )
                 params.extend([key, gte, lte])
-            elif gte is not None:
+            elif gte is not None or lte is not None:
+                comparator, value = (">=", gte) if gte is not None else ("<=", lte)
                 conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} "
-                    f"WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s AND {alias}.value{cast} >= %s)"
+                    f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
+                    f"AND {alias}.key = %s AND {alias}.value{cast} {comparator} %s)"
                 )
-                params.extend([key, gte])
-            elif lte is not None:
-                conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} "
-                    f"WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s AND {alias}.value{cast} <= %s)"
-                )
-                params.extend([key, lte])
+                params.extend([key, value])
         elif "eq" in spec:
-            val = spec["eq"]
-            str_val = "true" if val is True else "false" if val is False else str(val)
+            value = spec["eq"]
+            str_value = "true" if value is True else "false" if value is False else str(value)
             conditions.append(
-                f"EXISTS (SELECT 1 FROM property {alias} "
-                f"WHERE {alias}.document_id = p.document_id "
+                f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
                 f"AND {alias}.key = %s AND {alias}.value = %s)"
             )
-            params.extend([key, str_val])
+            params.extend([key, str_value])
     return conditions, params
 
 
 class PostgresChunkRepository:
-    """Chunk repository implementation with vector and FTS search."""
+    """Chunk repository with independently ranked vector, FTS and trigram candidates."""
+
+    _TEXT_CONFIGS = {"simple", "russian", "english"}
 
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
     async def create_batch(self, chunks: list[Chunk]) -> list[Chunk]:
-        """Create chunks in batch."""
-        for c in chunks:
-            await self._conn.execute(
-                "INSERT INTO chunk (id, pack_id, content, embedding, position) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (c.id, c.pack_id, c.content, c.embedding, c.position),
+        """Stream rows to psycopg in the caller's publication transaction."""
+        if not chunks:
+            return chunks
+        # Both normal ingestion and migration populate a new or emptied pack.
+        # Relabelling a partially populated pack would hide mixed revisions.
+        packs = list({chunk.pack_id for chunk in chunks})
+        updated = await self._conn.execute(
+            "UPDATE pack p SET embedding_space=%s WHERE p.id=ANY(%s) "
+            "AND NOT EXISTS (SELECT 1 FROM chunk c WHERE c.pack_id=p.id)",
+            (get_settings().embedding_space, packs),
+        )
+        if updated.rowcount != len(packs):
+            raise EmbeddingSpaceMismatch()
+
+        # The unit of work registers pgvector. A plain list binds as a PostgreSQL
+        # array and serializes every coordinate individually, even with executemany.
+        rows = (
+            (
+                chunk.id,
+                chunk.pack_id,
+                chunk.content,
+                Vector(chunk.embedding),
+                chunk.position,
+                json.dumps(chunk.source_location) if chunk.source_location is not None else None,
+            )
+            for chunk in chunks
+        )
+        async with self._conn.cursor() as cursor:
+            await cursor.executemany(
+                "INSERT INTO chunk (id, pack_id, content, embedding, position, source_location) "
+                "VALUES (%s, %s, %s, %s, %s, %s::jsonb)",
+                rows,
             )
         return chunks
 
-    async def delete_by_pack_id(self, pack_id: UUID) -> None:
-        """Delete all chunks for pack."""
-        await self._conn.execute("DELETE FROM chunk WHERE pack_id = %s", (pack_id,))
-
-    async def get_by_pack_id(self, pack_id: UUID) -> list[Chunk]:
-        """Get chunks by pack id."""
-        cur = await self._conn.execute(
-            "SELECT id, pack_id, content, embedding, position FROM chunk WHERE pack_id = %s ORDER BY position",
+    async def delete_by_pack_id(self, pack_id: UUID) -> list[ChunkIdentity]:
+        """Delete the pack's chunks and return their identities without loading vectors."""
+        cursor = await self._conn.execute(
+            "DELETE FROM chunk WHERE pack_id = %s RETURNING id, position, content, source_location",
             (pack_id,),
         )
-        rows = await cur.fetchall()
+        return [ChunkIdentity(*row) for row in await cursor.fetchall()]
+
+    async def get_by_pack_id(self, pack_id: UUID) -> list[Chunk]:
+        """Get chunks for a pack."""
+        cursor = await self._conn.execute(
+            "SELECT id, pack_id, content, embedding, position, source_location "
+            "FROM chunk WHERE pack_id = %s ORDER BY position",
+            (pack_id,),
+        )
         return [
-            Chunk(id=r[0], pack_id=r[1], content=r[2], embedding=r[3], position=r[4]) for r in rows
+            Chunk(
+                id=row[0],
+                pack_id=row[1],
+                content=row[2],
+                embedding=row[3],
+                position=row[4],
+                source_location=row[5],
+            )
+            for row in await cursor.fetchall()
         ]
 
     async def search(
         self,
-        collection_id: UUID,
         query_embedding: list[float],
+        collection_id: UUID | None = None,
         query_fts: str | None = None,
-        vector_weight: float = 0.7,
-        fts_weight: float = 0.3,
+        vector_weight: float = 0.6,
+        fts_weight: float = 0.25,
+        trigram_weight: float = 0.15,
         limit: int = 10,
+        candidate_limit: int = 100,
+        fusion: str = "rrf",
+        retrieval_mode: str = "hybrid",
+        rrf_k: int = 60,
+        trigram_threshold: float = 0.6,
+        trigram_mode: str = "word_similarity",
         property_filters: dict[str, object] | None = None,
-    ) -> list[dict]:
-        """Hybrid search with optional property filters."""
+        collection_ids: list[UUID] | None = None,
+        ef_search: int | None = None,
+        timing: SearchTiming | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fuse independent candidate lists for one or more authorized Search Indexes.
+
+        ``collection_ids`` is an internal, permission-resolved scope supplied by
+        the use case, never copied from a request body. FTS uses a separate query
+        for each configured text-search language; the allowlisted config is
+        embedded as a SQL literal so PostgreSQL can match its GIN expression index.
+        """
+        if fusion not in {"rrf", "weighted"}:
+            raise ValueError("fusion must be 'rrf' or 'weighted'")
+        if retrieval_mode not in {"hybrid", "vector", "fts", "trigram"}:
+            raise ValueError("retrieval_mode must be hybrid, vector, fts, or trigram")
+        if trigram_mode not in {"similarity", "word_similarity"}:
+            raise ValueError("trigram_mode must be similarity or word_similarity")
+
+        scope_ids = list(dict.fromkeys(collection_ids or ([collection_id] if collection_id else [])))
+        if not scope_ids:
+            return []
         where_extra = ""
-        full_params: list[object] = []
+        filter_params: list[object] = []
         if property_filters:
-            conds, filter_params = _build_property_filter_conditions(property_filters)
-            if conds:
-                where_extra = " AND " + " AND ".join(conds)
-                full_params.extend(filter_params)
-        query_fts_param = query_fts.strip() if (query_fts and isinstance(query_fts, str)) else ""
-        full_params = [query_embedding, query_fts_param, query_fts_param, collection_id] + full_params + [vector_weight, fts_weight, vector_weight, fts_weight, limit]
-        cur = await self._conn.execute(
-            f"""
-            WITH scored AS (
-                SELECT c.id AS chunk_id, c.pack_id, p.document_id, c.content,
-                       (1 - (c.embedding <=> %s::vector)) AS vector_score,
-                       CASE WHEN %s != '' THEN ts_rank(to_tsvector('simple', c.content), plainto_tsquery('simple', %s)) ELSE 0 END AS fts_score,
-                       pr.doc_props
-                FROM chunk c
-                JOIN pack p ON p.id = c.pack_id
-                JOIN pack_collection pc ON pc.pack_id = p.id AND pc.collection_id = %s
-                LEFT JOIN LATERAL (SELECT json_object_agg(key, value) AS doc_props FROM property WHERE document_id = p.document_id) pr ON true
-                WHERE p.deleted_at IS NULL{where_extra}
-            )
-            SELECT chunk_id, pack_id, document_id, content, vector_score, fts_score,
-                   (vector_score * %s + fts_score * %s) AS score, doc_props
-            FROM scored
-            ORDER BY (vector_score * %s + fts_score * %s) DESC
-            LIMIT %s
-            """,
-            full_params,
+            conditions, filter_params = _build_property_filter_conditions(property_filters, scope_ids)
+            if conditions:
+                where_extra = " AND " + " AND ".join(conditions)
+
+        if timing:
+            timing.start("config")
+        candidate_limit = min(max(candidate_limit, limit), 1000)
+        query_text = query_fts.strip() if query_fts else ""
+        configs_cursor = await self._conn.execute(
+            "SELECT col.id, col.text_search_config, cfg.embedding_dimensions "
+            "FROM collection col JOIN configuration cfg ON cfg.id = col.configuration_id "
+            "WHERE col.id = ANY(%s) AND col.deleted_at IS NULL",
+            (scope_ids,),
         )
-        rows = await cur.fetchall()
-        return [
-            {
-                "chunk_id": r[0],
-                "pack_id": r[1],
-                "document_id": r[2],
-                "content": r[3],
-                "vector_score": float(r[4]),
-                "fts_score": float(r[5]),
-                "score": float(r[6]),
-                "doc_props": r[7],
-            }
-            for r in rows
-        ]
+        config_rows = await configs_cursor.fetchall()
+        if not config_rows:
+            return []
+        config_groups: dict[str, list[UUID]] = defaultdict(list)
+        config_dimensions: set[int] = set()
+        for scoped_id, raw_config, dimensions in config_rows:
+            text_config = str(raw_config)
+            if text_config not in self._TEXT_CONFIGS:
+                raise ValueError("Search Index has an unsupported text search configuration")
+            config_groups[text_config].append(scoped_id)
+            config_dimensions.add(int(dimensions))
+
+        if retrieval_mode in {"hybrid", "vector"} and query_embedding:
+            if len(config_dimensions) != 1:
+                raise ValueError(
+                    "Vector search scope must resolve to indexes with one shared embedding dimension"
+                )
+            embedding_dimensions = next(iter(config_dimensions))
+            if embedding_dimensions not in SUPPORTED_HNSW_DIMENSIONS:
+                raise ValueError(
+                    "This prototype has HNSW indexes for dimensions 1024, 1536, and 2048; "
+                    f"search index requests {embedding_dimensions}"
+                )
+            if len(query_embedding) != embedding_dimensions:
+                raise ValueError(
+                    "Query embedding dimension mismatch: "
+                    f"search indexes require {embedding_dimensions}, got {len(query_embedding)}"
+                )
+
+        channel_rows: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
+        channel_groups_by_chunk: dict[UUID, dict[str, str]] = defaultdict(dict)
+        from_sql = """
+            FROM chunk c
+            JOIN pack p ON p.id = c.pack_id
+            JOIN document d ON d.id = p.document_id
+        """
+        base_where = """WHERE p.deleted_at IS NULL AND d.deleted_at IS NULL
+            AND EXISTS (
+                SELECT 1 FROM pack_collection pc
+                WHERE pc.pack_id = p.id AND pc.collection_id = ANY(%s)
+            )"""
+        doc_props_sql = """
+            LEFT JOIN LATERAL (
+                SELECT json_object_agg(key, value) AS doc_props
+                FROM property WHERE document_id = p.document_id
+            ) props ON true
+        """
+
+        applied_ef_search = None
+        if retrieval_mode in {"hybrid", "vector"} and query_embedding:
+            if timing:
+                timing.start("vector")
+            # HNSW applies collection filtering after the ANN traversal. Even a
+            # singleton allowlist can be selective when other indexes share
+            # this table, so keep scanning until the scoped candidate pool fills.
+            await self._conn.execute("SET LOCAL hnsw.iterative_scan = 'strict_order'")
+            embedding_dimensions = next(iter(config_dimensions))
+            use_halfvec = embedding_dimensions in HALFVEC_HNSW_DIMENSIONS
+            ann_candidate_limit = min(candidate_limit * 4, 1000) if use_halfvec else candidate_limit
+            if ef_search is None:
+                # Automatic breadth preserves a wider DBA setting.
+                setting = await self._conn.execute(
+                    "SELECT set_config('hnsw.ef_search', "
+                    "greatest(current_setting('hnsw.ef_search', true)::int, %s::int)::text, true)",
+                    (str(max(40, ann_candidate_limit)),),
+                )
+            else:
+                # Use exactly the requested breadth for this transaction only.
+                setting = await self._conn.execute(
+                    "SELECT set_config('hnsw.ef_search', %s, true)::int", (str(ef_search),)
+                )
+            if ef_search is not None or timing:
+                # Confirm auto breadth for probes without changing ordinary responses.
+                confirmed = await setting.fetchone()
+                if confirmed is None or (ef_search is not None and int(confirmed[0]) != ef_search):
+                    raise RuntimeError("PostgreSQL did not apply the requested ef_search")
+                applied_ef_search = int(confirmed[0])
+            # Check exactly the same authorized scope in the candidate statement's
+            # snapshot. A single NULL row means an incompatible pack. A valid
+            # empty search returns zero rows. Do not fall back to lexical ranks.
+            profile = get_settings()
+            check_sql = f"""
+                WITH compatible AS MATERIALIZED (
+                    SELECT NOT EXISTS (
+                        SELECT 1 FROM pack p
+                        JOIN document d ON d.id=p.document_id
+                        JOIN pack_collection link ON link.pack_id=p.id
+                        JOIN collection col ON col.id=link.collection_id
+                        JOIN configuration cfg ON cfg.id=col.configuration_id
+                        WHERE link.collection_id=ANY(%s)
+                          AND p.deleted_at IS NULL AND d.deleted_at IS NULL
+                          AND p.embedding_space IS DISTINCT FROM %s
+                          AND (p.embedding_space IS NOT NULL OR NOT %s OR cfg.embedding_model<>%s)
+                          {where_extra}
+                    ) AS ok
+                )
+                SELECT hits.* FROM compatible guard LEFT JOIN LATERAL (
+            """
+            check_params = [
+                scope_ids, profile.embedding_space, profile.accept_legacy_embeddings,
+                profile.embedding_model, *filter_params,
+            ]
+            check_end = ") hits ON true WHERE NOT guard.ok OR hits.id IS NOT NULL"
+            if use_halfvec:
+                # pgvector HNSW supports up to 2,000 dimensions for vector and
+                # 4,000 for halfvec. Use half precision only for ANN candidate
+                # generation, then rerank those candidates with stored float32
+                # vectors so the returned channel score keeps full precision.
+                cursor = await self._conn.execute(
+                    f"""
+                    {check_sql}
+                    WITH vector_candidates AS MATERIALIZED (
+                        SELECT c.id, c.pack_id, p.document_id, c.content,
+                               c.embedding, props.doc_props, c.source_location
+                        {from_sql}
+                        {doc_props_sql}
+                        {base_where} AND guard.ok AND vector_dims(c.embedding) = {embedding_dimensions}{where_extra}
+                        ORDER BY c.embedding::halfvec({embedding_dimensions})
+                            <=> %s::halfvec({embedding_dimensions})
+                        LIMIT %s
+                    )
+                    SELECT id, pack_id, document_id, content,
+                           (1 - (embedding::vector({embedding_dimensions})
+                                <=> %s::vector({embedding_dimensions}))) AS channel_score,
+                           doc_props, source_location
+                    FROM vector_candidates
+                    ORDER BY embedding::vector({embedding_dimensions})
+                        <=> %s::vector({embedding_dimensions})
+                    LIMIT %s
+                    {check_end}
+                    """,
+                    [
+                        *check_params, scope_ids,
+                        *filter_params,
+                        query_embedding,
+                        ann_candidate_limit,
+                        query_embedding,
+                        query_embedding,
+                        candidate_limit,
+                    ],
+                )
+            else:
+                cursor = await self._conn.execute(
+                    f"""
+                    {check_sql}
+                    SELECT c.id, c.pack_id, p.document_id, c.content,
+                           (1 - (c.embedding::vector({embedding_dimensions}) <=> %s::vector({embedding_dimensions}))) AS channel_score,
+                           props.doc_props, c.source_location
+                    {from_sql}
+                    {doc_props_sql}
+                    {base_where} AND guard.ok AND vector_dims(c.embedding) = {embedding_dimensions}{where_extra}
+                    ORDER BY c.embedding::vector({embedding_dimensions}) <=> %s::vector({embedding_dimensions})
+                    LIMIT %s
+                    {check_end}
+                    """,
+                    [*check_params, query_embedding, scope_ids, *filter_params, query_embedding, candidate_limit],
+                )
+            channel_rows["vector"] = await cursor.fetchall()
+            if channel_rows["vector"] and channel_rows["vector"][0][0] is None:
+                raise EmbeddingSpaceMismatch()
+
+        # A natural-language question rarely matches a whole-row plainto_tsquery.
+        # Keep identifiers (trial accessions, archive codes) as independent candidates,
+        # under the same permissions, KB and version filters as the vector channel.
+        phrases: list[str] = []
+        identifiers: list[str] = []
+        if retrieval_mode in {"hybrid", "fts"} and query_text:
+            if timing:
+                timing.start("fts")
+            if retrieval_mode == "hybrid" and (property_filters or {}).get("knowledge_id"):
+                phrases, identifiers = _knowledge_terms(query_text)
+            fts_rank_scores: dict[UUID, float] = defaultdict(float)
+            fts_rows_by_id: dict[UUID, tuple[Any, ...]] = {}
+            for text_config, configured_ids in config_groups.items():
+                terms = identifiers or [query_text]
+                tsquery = " || ".join([f"plainto_tsquery('{text_config}', %s)"] * len(terms))
+                cursor = await self._conn.execute(
+                    f"""
+                    SELECT c.id, c.pack_id, p.document_id, c.content,
+                           ts_rank_cd(to_tsvector('{text_config}', c.content),
+                                      ({tsquery})) AS channel_score,
+                           props.doc_props, c.source_location
+                    {from_sql}
+                    {doc_props_sql}
+                    {base_where} AND to_tsvector('{text_config}', c.content)
+                        @@ ({tsquery})
+                    {where_extra}
+                    ORDER BY channel_score DESC
+                    LIMIT %s
+                    """,
+                    [*terms, configured_ids, *terms, *filter_params, candidate_limit],
+                )
+                fts_rows = await cursor.fetchall()
+                if len(config_groups) == 1:
+                    channel_rows["fts"] = fts_rows
+                    for row in fts_rows:
+                        channel_groups_by_chunk[row[0]]["fts"] = text_config
+                else:
+                    for rank, row in enumerate(fts_rows, start=1):
+                        fts_rows_by_id.setdefault(row[0], row)
+                        fts_rank_scores[row[0]] += 1 / (rrf_k + rank)
+            if len(config_groups) > 1:
+                ordered_ids = sorted(fts_rank_scores, key=fts_rank_scores.__getitem__, reverse=True)[:candidate_limit]
+                channel_rows["fts"] = [
+                    (
+                        *fts_rows_by_id[chunk_id][:4],
+                        fts_rank_scores[chunk_id],
+                        fts_rows_by_id[chunk_id][5],
+                        fts_rows_by_id[chunk_id][6],
+                    )
+                    for chunk_id in ordered_ids
+                ]
+                for chunk_id in ordered_ids:
+                    channel_groups_by_chunk[chunk_id]["fts"] = "__fts_config_rrf__"
+
+        if retrieval_mode in {"hybrid", "trigram"} and len(query_text) >= 3:
+            if timing:
+                timing.start("trigram")
+            if trigram_mode == "word_similarity":
+                threshold_setting = "pg_trgm.word_similarity_threshold"
+                score_expression = "word_similarity(%s, c.content)"
+                match_expression = "c.content %%> %s"
+                order_expression = "word_similarity(%s, c.content) DESC"
+            else:
+                threshold_setting = "pg_trgm.similarity_threshold"
+                score_expression = "similarity(c.content, %s)"
+                match_expression = "c.content %% %s"
+                order_expression = "c.content <-> %s"
+            await self._conn.execute(
+                "SELECT set_config(%s, %s, true)",
+                (threshold_setting, str(trigram_threshold)),
+            )
+            cursor = await self._conn.execute(
+                f"""
+                SELECT c.id, c.pack_id, p.document_id, c.content,
+                       {score_expression} AS channel_score,
+                       props.doc_props, c.source_location
+                {from_sql}
+                {doc_props_sql}
+                {base_where} AND {match_expression}
+                {where_extra}
+                ORDER BY {order_expression}
+                LIMIT %s
+                """,
+                [query_text, scope_ids, query_text, *filter_params, query_text, candidate_limit],
+            )
+            channel_rows["trigram"] = await cursor.fetchall()
+
+        if timing:
+            timing.start("fusion")
+        weights = {
+            "vector": max(0.0, vector_weight),
+            "fts": max(0.0, fts_weight),
+            "trigram": max(0.0, trigram_weight),
+        }
+        active_channels = [name for name, rows in channel_rows.items() if rows and weights[name] > 0]
+        if retrieval_mode != "hybrid":
+            active_channels = [retrieval_mode] if channel_rows.get(retrieval_mode) else []
+            weights = {name: float(name == retrieval_mode) for name in weights}
+        weight_total = sum(weights[name] for name in active_channels)
+        if not active_channels or weight_total == 0:
+            return []
+
+        fused: dict[UUID, dict[str, Any]] = {}
+        for channel in active_channels:
+            rows = channel_rows[channel]
+            # Reindexing can reorder equal scores. RRF assigns a different
+            # weight to each position, so stabilize its candidate lists without
+            # changing single-channel ranking or the single-key HNSW ordering.
+            if retrieval_mode == "hybrid" and fusion == "rrf":
+                rows.sort(key=lambda row: (-row[4], row[0]))
+            values = [float(row[4]) for row in rows]
+            low, high = min(values), max(values)
+            for rank, row in enumerate(rows, start=1):
+                chunk_id = row[0]
+                result = fused.setdefault(
+                    chunk_id,
+                    {
+                        "chunk_id": row[0],
+                        "pack_id": row[1],
+                        "document_id": row[2],
+                        "content": row[3],
+                        "doc_props": row[5],
+                        "source_location": row[6],
+                        "vector_score": 0.0,
+                        "fts_score": 0.0,
+                        "trigram_score": 0.0,
+                        "_ranks": {},
+                        "_normalized": {},
+                    },
+                )
+                raw_score = float(row[4])
+                result[f"{channel}_score"] = raw_score
+                result["_ranks"][channel] = rank
+                result["_normalized"][channel] = (
+                    (raw_score - low) / (high - low) if high > low else 1.0
+                )
+
+        for result in fused.values():
+            if applied_ef_search is not None:
+                result["ef_search"] = applied_ef_search
+            if fusion == "rrf":
+                result["score"] = sum(
+                    weights[channel] / (rrf_k + result["_ranks"][channel])
+                    for channel in active_channels
+                    if channel in result["_ranks"]
+                ) / weight_total
+            else:
+                result["score"] = sum(
+                    weights[channel] * result["_normalized"].get(channel, 0.0)
+                    for channel in active_channels
+                ) / weight_total
+            result["_channel_ranks"] = dict(result.get("_ranks", {}))
+            result["_channel_groups"] = channel_groups_by_chunk.get(result["chunk_id"], {})
+            result.pop("_ranks", None)
+            result.pop("_normalized", None)
+
+        if identifiers:
+            for result in fused.values():
+                content = result["content"].casefold()
+                matches = sum(t.casefold() in content for t in identifiers)
+                if matches:
+                    sheet = (result["source_location"] or {}).get("sheet", "")
+                    exact_sheet = bool(sheet and sheet.casefold() in query_text.casefold())
+                    matches += sum(t.casefold() in content for t in phrases)
+                    bonus = min(4, matches + 2 * int(exact_sheet))
+                    result["score"] += bonus * (1 / (rrf_k + 1) if fusion == "rrf" else 0.1)
+                    if fusion == "weighted":
+                        result["score"] = min(1.0, result["score"])
+        results = sorted(fused.values(), key=lambda item: item["score"], reverse=True)[:limit]
+        if timing:
+            timing.start("metadata")
+        knowledge_filter = (property_filters or {}).get("knowledge_id")
+        if isinstance(knowledge_filter, dict):
+            knowledge_ids = knowledge_filter.get("one_of")
+            if "eq" in knowledge_filter:
+                knowledge_ids = [knowledge_filter["eq"]]
+            if isinstance(knowledge_ids, list):
+                knowledge_ids = [str(value) for value in knowledge_ids]
+            else:
+                knowledge_ids = []
+        elif isinstance(knowledge_filter, str):
+            knowledge_ids = [knowledge_filter]
+        else:
+            knowledge_ids = []
+
+        # Identical bytes can be uploaded under different names. Resolve the name and
+        # reference together in the authorized scope, never from the first upload.
+        document_ids = {
+            result["document_id"]
+            for result in results
+            if knowledge_ids or (result.get("doc_props") or {}).get("external_ref_id")
+        }
+        if document_ids:
+            query = (
+                "SELECT DISTINCT ON (document_id) document_id, external_ref_id, display_name FROM logical_file "
+                "WHERE document_id = ANY(%s) AND collection_id = ANY(%s) AND state = 'ready' "
+            )
+            params: tuple[object, ...] = (list(document_ids), scope_ids)
+            if knowledge_ids:
+                query += (
+                    "AND (metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
+                    "OR metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)) "
+                )
+                params += (knowledge_ids, knowledge_ids)
+            cursor = await self._conn.execute(
+                query + "ORDER BY document_id, updated_at DESC, id", params
+            )
+            source_refs = {doc: (ref, name) for doc, ref, name in await cursor.fetchall()}
+            if knowledge_ids:
+                # A membership may have disappeared after ranking.
+                results = [hit for hit in results if hit["document_id"] in source_refs]
+            for result in results:
+                if result["document_id"] in document_ids:
+                    ref, name = source_refs.get(result["document_id"], (None, None))
+                    result["doc_props"] = {
+                        **(result.get("doc_props") or {}),
+                        "external_ref_id": ref,
+                        "source_file_name": name,
+                    }
+
+        if timing:
+            timing.start("other")
+        return results

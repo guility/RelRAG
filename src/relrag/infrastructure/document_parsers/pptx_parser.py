@@ -6,7 +6,7 @@ from pathlib import Path
 from pptx import Presentation
 
 from relrag.domain.value_objects import PropertyType
-from relrag.infrastructure.document_parsers.base import ParseResult
+from relrag.infrastructure.document_parsers.base import ParseResult, join_source_parts
 from relrag.infrastructure.document_parsers.metadata_keys import (
     normalize_value_for_storage,
 )
@@ -18,12 +18,20 @@ def parse_pptx(data: bytes, filename: str | None = None) -> ParseResult:
         prs = Presentation(io.BytesIO(data))
     except Exception as e:
         raise ValueError(f"Invalid or corrupted pptx file: {e}") from e
-    parts: list[str] = []
-    for slide in prs.slides:
+    parts: list[tuple[str, dict[str, object]]] = []
+    for slide_number, slide in enumerate(prs.slides, start=1):
+        slide_parts: list[str] = []
         for shape in slide.shapes:
             if hasattr(shape, "text") and shape.text:
-                parts.append(shape.text)
-    text = "\n\n".join(parts) if parts else " "
+                slide_parts.append(shape.text)
+        slide_text = "\n".join(slide_parts).strip()
+        if slide_text:
+            parts.append(
+                (slide_text, {"version": 1, "type": "pptx_slide", "slide": slide_number})
+            )
+    text, source_segments = join_source_parts(parts)
+    if not text:
+        text = " "
     properties: dict[str, tuple[str, PropertyType]] = {}
     cp = prs.core_properties
     if cp.title:
@@ -41,4 +49,4 @@ def parse_pptx(data: bytes, filename: str | None = None) -> ParseResult:
         p = Path(filename)
         properties["source_file_name"] = (normalize_value_for_storage(p.name), PropertyType.STRING)
         properties["source_file_type"] = (normalize_value_for_storage("pptx"), PropertyType.STRING)
-    return ParseResult(text=text, properties=properties)
+    return ParseResult(text=text, properties=properties, source_segments=source_segments)

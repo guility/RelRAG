@@ -11,6 +11,7 @@ services:
     environment:
       # Переопределения для Docker-сети (остальное из env_file)
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/relrag
+      EMBEDDING_QUERY_INSTRUCTION:
       KEYCLOAK_URL: http://keycloak:8080
       CORS_ORIGINS: http://localhost:8081,http://127.0.0.1:8081,http://relrag-app:8081
     depends_on:

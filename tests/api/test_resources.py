@@ -2,9 +2,7 @@
 
 import json
 import re
-from uuid import uuid4
 
-import pytest
 from falcon.testing import TestClient
 
 from relrag.interfaces.api.resources.documents import (
@@ -117,6 +115,28 @@ class TestConfigurations:
         assert r.status_code == 201
         assert r.json["embedding_dimensions"] == 1024
 
+    def test_post_giga_configuration_infers_2048_dimensions(self, client: TestClient) -> None:
+        r = client.simulate_post(
+            "/v1/configurations",
+            json={"embedding_model": "giga-embeddings", "chunk_size": 256},
+        )
+        assert r.status_code == 201
+        assert r.json["embedding_dimensions"] == 2048
+
+    def test_post_configuration_rejects_hnsw_unsupported_dimensions(
+        self, client: TestClient
+    ) -> None:
+        r = client.simulate_post(
+            "/v1/configurations",
+            json={
+                "embedding_model": "text-embedding-3-large",
+                "embedding_dimensions": 3072,
+                "chunk_size": 256,
+            },
+        )
+        assert r.status_code == 400
+        assert "dimensions 1024, 1536, and 2048" in r.json["error"]
+
 
 class TestModels:
     def test_get_models(self, client: TestClient) -> None:
@@ -227,7 +247,7 @@ class TestDocuments:
             "Content-Type: text/plain\r\n\r\n"
             "Hello stream upload\r\n"
             f"--{boundary}--\r\n"
-        ).encode("utf-8")
+        ).encode()
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
         r = client.simulate_post("/v1/documents/stream", body=body, headers=headers)
         assert r.status_code == 200
@@ -266,7 +286,7 @@ class TestDocuments:
             "Content-Type: text/plain; charset=utf-8\r\n\r\n"
             "Cyrillic file content\r\n"
             f"--{boundary}--\r\n"
-        ).encode("utf-8")
+        ).encode()
         headers = {"Content-Type": f"multipart/form-data; boundary={boundary}"}
         r = client.simulate_post("/v1/documents/stream", body=body, headers=headers)
         assert r.status_code == 200
@@ -342,6 +362,19 @@ class TestSearch:
         )
         assert r.status_code == 200
         assert "results" in r.json
+
+    def test_search_rejects_invalid_trigram_settings(self, client: TestClient) -> None:
+        collection_id = "00000000-0000-0000-0000-000000000001"
+        for overrides in (
+            {"trigram_mode": "unsupported"},
+            {"trigram_threshold": 0},
+            {"trigram_threshold": True},
+        ):
+            r = client.simulate_post(
+                f"/v1/collections/{collection_id}/search",
+                json={"query": "search", **overrides},
+            )
+            assert r.status_code == 400
 
     def test_search_invalid_collection_id(self, client: TestClient) -> None:
         r = client.simulate_post(

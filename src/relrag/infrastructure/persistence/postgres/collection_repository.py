@@ -33,6 +33,22 @@ class PostgresCollectionRepository:
             name=r[5],
         )
 
+    async def get_search_classification(self, collection_id: UUID) -> str | None:
+        """Return the active Search Index classification, if it exists."""
+        cur = await self._conn.execute(
+            "SELECT classification FROM collection WHERE id = %s AND deleted_at IS NULL",
+            (collection_id,),
+        )
+        row = await cur.fetchone()
+        return str(row[0]) if row else None
+
+    async def list_public_search_indexes(self) -> list[UUID]:
+        """List active public indexes, readable to any authenticated principal."""
+        cur = await self._conn.execute(
+            "SELECT id FROM collection WHERE classification = 'public' AND deleted_at IS NULL ORDER BY id"
+        )
+        return [row[0] for row in await cur.fetchall()]
+
     async def list(
         self,
         *,

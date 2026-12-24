@@ -75,6 +75,31 @@ class PostgresPermissionRepository:
             for r in rows
         ]
 
+    async def list_readable_collections(self, subject: str) -> list[tuple[UUID, str]]:
+        """List active collections where this subject has an effective read grant."""
+        cur = await self._conn.execute(
+            """
+            SELECT DISTINCT c.id, c.classification
+            FROM permission p
+            JOIN collection c ON c.id = p.collection_id
+            WHERE p.subject = %s
+              AND c.deleted_at IS NULL
+              AND (
+                  (p.actions_override IS NOT NULL AND p.actions_override::jsonb @> '[\"read\"]'::jsonb)
+                  OR (
+                      p.actions_override IS NULL
+                      AND EXISTS (
+                          SELECT 1 FROM role_permission rp
+                          WHERE rp.role_id = p.role_id AND rp.action = 'read'
+                      )
+                  )
+              )
+            ORDER BY c.classification, c.id
+            """,
+            (subject,),
+        )
+        return [(row[0], str(row[1])) for row in await cur.fetchall()]
+
     async def get_for_collection(self, collection_id: UUID, subject: str) -> Permission | None:
         """Get permission for subject on collection."""
         cur = await self._conn.execute(

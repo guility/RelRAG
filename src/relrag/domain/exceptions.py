@@ -19,6 +19,10 @@ class NotFound(RelRAGError):
     pass
 
 
+class EmbeddingSpaceMismatch(RelRAGError):
+    """Existing vectors are incompatible with the active document embedding profile."""
+
+
 class DuplicateDocument(RelRAGError):
     """Document with same source hash already exists."""
 

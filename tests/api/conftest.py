@@ -1,11 +1,11 @@
 """Fixtures for API tests."""
 
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from uuid import uuid4
 
 import falcon.asgi
 import pytest
+from tests.conftest import FakeUnitOfWork
 
 from relrag.application.use_cases.collection.create_collection import CreateCollectionUseCase
 from relrag.application.use_cases.collection.migrate_collection import MigrateCollectionUseCase
@@ -14,11 +14,8 @@ from relrag.application.use_cases.document.load_document import LoadDocumentUseC
 from relrag.application.use_cases.permission.assign_permission import AssignPermissionUseCase
 from relrag.application.use_cases.permission.revoke_permission import RevokePermissionUseCase
 from relrag.application.use_cases.search.hybrid_search import HybridSearchUseCase
-from relrag.domain.entities import Configuration, Role
-from relrag.domain.value_objects import ChunkingStrategy
+from relrag.domain.entities import Role
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
-
-from tests.conftest import FakeUnitOfWork, mock_embedding_provider, mock_permission_checker
 
 # Test user with admin privileges (used by AuthBypassMiddleware in API tests)
 TEST_ADMIN_USER_ID = "test-user-1"
@@ -53,6 +50,9 @@ def uow_factory():
 @pytest.fixture
 def app(uow_factory, mock_permission_checker, mock_embedding_provider):
     """Falcon ASGI app with API resources for testing."""
+    mock_permission_checker.resolve_search_scope.side_effect = (
+        lambda _user_id, collection_id: [collection_id]
+    )
     create_collection = CreateCollectionUseCase(unit_of_work_factory=uow_factory)
     migrate_collection = MigrateCollectionUseCase(
         unit_of_work_factory=uow_factory,

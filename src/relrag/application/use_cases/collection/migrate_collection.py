@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 from relrag.application.dto.chunking_config import ChunkingConfig
 from relrag.application.ports import Chunker, EmbeddingProvider, PermissionChecker
+from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.domain.entities import Chunk
 from relrag.domain.exceptions import NotFound, PermissionDenied
 from relrag.domain.value_objects import PermissionAction
@@ -19,11 +20,14 @@ class MigrateCollectionUseCase:
         permission_checker: PermissionChecker,
         chunker: Chunker,
         embedding_provider: EmbeddingProvider,
+        *,
+        document_prefix: str = "",
     ) -> None:
         self._uow_factory = unit_of_work_factory
         self._permission_checker = permission_checker
         self._chunker = chunker
         self._embedding_provider = embedding_provider
+        self._document_prefix = document_prefix
 
     async def execute(self, user_id: str, collection_id: UUID, new_configuration_id: UUID) -> int:
         """Migrate collection. Returns number of documents migrated."""
@@ -60,7 +64,12 @@ class MigrateCollectionUseCase:
                     strategy=new_config.chunking_strategy,
                 )
                 chunks_text = self._chunker.chunk(doc.content, chunking_config)
-                embeddings = await self._embedding_provider.embed(chunks_text)
+                embeddings = await self._embedding_provider.embed([self._document_prefix + text for text in chunks_text])
+                validate_embedding_batch(
+                    embeddings,
+                    expected_count=len(chunks_text),
+                    expected_dimensions=new_config.embedding_dimensions,
+                )
 
                 await uow.chunks.delete_by_pack_id(pack.id)
                 new_chunks = [

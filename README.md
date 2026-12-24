@@ -19,16 +19,36 @@ uv run python -c "import relrag; print('OK')"
 
 ## Docker + API smoke test
 
-Переменные окружения берутся из `.env.example` (можно скопировать в `.env` и отредактировать).
+По умолчанию Docker Compose читает `.env.example`. Для проверки загрузки документов и поиска используется локальный провайдер `hashing`. Он работает без ключа API и подходит только для функциональных тестов. Для оценки качества поиска подключите модель эмбеддингов.
 
 ```bash
-docker compose up -d
+docker compose up -d --wait
 .\scripts\test_rag_api.ps1   # Windows PowerShell
 # or
-./scripts/test_rag_api.sh   # Linux/macOS (requires jq)
+bash scripts/test_rag_api.sh   # Linux/macOS (requires jq)
 ```
 
-Для полного E2E (загрузка документов, поиск) задайте `EMBEDDING_API_KEY` и при необходимости `EMBEDDING_API_URL` в `.env.example` или `.env`.
+Для семантического поиска скопируйте `.env.example` в `.env`. В локальном файле задайте `EMBEDDING_PROVIDER=openai`, `EMBEDDING_API_URL` (базовый URL совместимого API), `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` и `EMBEDDING_DIMENSIONS`. Укажите фактическую размерность вектора модели. Поддерживаются 1024, 1536 и 2048. При смене модели для уже загруженных документов следуйте [инструкции по переиндексации](docs/embedding-space.md).
+
+При запуске без Docker API читает `.env` напрямую. Для передачи локальных настроек в контейнер создайте рядом с `docker-compose.yml` файл `docker-compose.override.yml` и повторите `docker compose up -d --wait`.
+
+```yaml
+services:
+  relrag-api:
+    env_file: .env
+```
+
+### Передача эмбеддингов
+
+Для `giga-embeddings` клиент отправляет по 8 текстов, допускает 6 одновременных запросов на экземпляр провайдера и сразу занимает освободившееся место следующим батчем. Для других моделей по умолчанию используются 32 и 3. Переопределить эти значения можно через `EMBEDDING_BATCH_SIZE` и `EMBEDDING_CONCURRENCY`.
+
+Параметр `EMBEDDING_LITELLM_BYPASS_CACHE=true` передаёт `{"cache":{"no-cache":true,"no-store":true}}` только в запросах эмбеддингов. Для `giga-embeddings` это значение включено по умолчанию из-за повторяющихся индексов при частичном попадании в кэш. Для остальных моделей поле по умолчанию отсутствует. Для прямого подключения к провайдеру без расширений LiteLLM задайте `false`.
+
+### Ответы RelRAG через LiteLLM passthrough
+
+Для структурированных ответов на `/v1/external/*`, поиск по коллекции и синхронизацию состава базы знаний RelRAG поддерживает JSON и MessagePack. JSON используется по умолчанию. Для MessagePack клиент передаёт `Accept: application/msgpack, application/json;q=0.5`, а через LiteLLM с отключённой пересылкой обычных заголовков также `X-Pass-Accept` с тем же значением. Формат определяет `Content-Type` полученного ответа. Повторный запрос для совместимости со старым сервером не нужен.
+
+Тела запросов остаются в JSON. Ошибки, двоичный предпросмотр, OpenAI Vector Store API и запросы эмбеддингов сохраняют свои форматы. Ответы этих нативных маршрутов помечаются `Cache-Control: private, no-store`, поскольку права зависят от пользователя. Глобальный кэш LiteLLM менять не требуется.
 
 ## Frontend (SSO)
 

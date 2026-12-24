@@ -4,7 +4,9 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from relrag.config import get_settings
 from relrag.domain.entities import Pack
+from relrag.domain.exceptions import EmbeddingSpaceMismatch
 
 
 class PostgresPackRepository:
@@ -111,7 +113,23 @@ class PostgresPackRepository:
         await self._conn.execute("DELETE FROM pack WHERE id = %s", (pack_id,))
 
     async def add_to_collection(self, pack_id: UUID, collection_id: UUID) -> None:
-        """Add pack to collection (M:N)."""
+        """Do not link a duplicate upload to vectors produced by a different model."""
+        profile = get_settings()
+        current = await self._conn.execute(
+            """SELECT p.id FROM pack p
+               WHERE p.id=%s AND (p.embedding_space=%s OR (
+                   p.embedding_space IS NULL AND %s AND EXISTS (
+                       SELECT 1 FROM pack_collection pc
+                       JOIN collection col ON col.id=pc.collection_id
+                       JOIN configuration cfg ON cfg.id=col.configuration_id
+                       WHERE pc.pack_id=p.id AND cfg.embedding_model=%s AND cfg.embedding_dimensions=%s
+                   )
+               )) FOR SHARE OF p""",
+            (pack_id, profile.embedding_space, profile.accept_legacy_embeddings,
+             profile.embedding_model, profile.embedding_dimensions),
+        )
+        if not await current.fetchone():
+            raise EmbeddingSpaceMismatch()
         await self._conn.execute(
             "INSERT INTO pack_collection (pack_id, collection_id) VALUES (%s, %s) "
             "ON CONFLICT DO NOTHING",

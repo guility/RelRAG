@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from tests.conftest import FakeUnitOfWork
 
 from relrag.application.dto.document_dto import DocumentCreateInput
 from relrag.application.use_cases.collection.create_collection import (
@@ -36,9 +37,6 @@ from relrag.domain.entities import (
 from relrag.domain.exceptions import NotFound, PermissionDenied
 from relrag.domain.value_objects import ChunkingStrategy
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
-
-from tests.conftest import FakeUnitOfWork
-
 
 # --- CreateCollectionUseCase ---
 
@@ -391,6 +389,15 @@ def _hybrid_search_uow_factory(collection_id=None, search_results=None):
     @asynccontextmanager
     async def factory():
         uow = FakeUnitOfWork()
+        config = Configuration(
+            id=uuid4(),
+            chunking_strategy=ChunkingStrategy.RECURSIVE,
+            embedding_model="text-embedding-3-small",
+            embedding_dimensions=1536,
+            chunk_size=500,
+            chunk_overlap=50,
+        )
+        uow.configurations._by_collection[coll_id] = config
         uow.chunks.set_search_results(results)
         yield uow
 
@@ -406,7 +413,7 @@ async def test_hybrid_search_permission_denied(
 
     factory, coll_id = _hybrid_search_uow_factory()
     perm_checker = AsyncMock()
-    perm_checker.check.return_value = False
+    perm_checker.resolve_search_scope.return_value = []
 
     use_case = HybridSearchUseCase(
         unit_of_work_factory=factory,
@@ -439,11 +446,17 @@ async def test_hybrid_search_success(
                 "content": "found content",
                 "vector_score": 0.8,
                 "fts_score": 0.4,
+                "trigram_score": 0.2,
                 "score": 0.88,
-                "doc_props": {"title": "Test Doc", "author": "Tester"},
+                "doc_props": {
+                    "title": "Test Doc",
+                    "author": "Tester",
+                    "external_ref_id": "owui-file-123",
+                },
             }
         ]
     )
+    mock_permission_checker.resolve_search_scope.return_value = [coll_id]
 
     use_case = HybridSearchUseCase(
         unit_of_work_factory=factory,
@@ -463,9 +476,208 @@ async def test_hybrid_search_success(
     assert results[0].content == "found content"
     assert results[0].vector_score == 0.8
     assert results[0].fts_score == 0.4
+    assert results[0].trigram_score == 0.2
     assert results[0].score == 0.88
     assert results[0].document_title == "Test Doc"
-    assert results[0].metadata == {"author": "Tester"}
+    assert results[0].metadata == {
+        "author": "Tester",
+        "external_ref_id": "owui-file-123",
+    }
+
+
+@pytest.mark.asyncio
+async def test_hybrid_search_rejects_embedding_dimension_mismatch(
+    mock_permission_checker,
+    mock_embedding_provider,
+) -> None:
+    """Search fails before SQL if the provider model returns the wrong dimensions."""
+    factory, coll_id = _hybrid_search_uow_factory()
+    mock_permission_checker.resolve_search_scope.return_value = [coll_id]
+    mock_embedding_provider.embed.side_effect = None
+    mock_embedding_provider.embed.return_value = [[0.1] * 1024]
+    use_case = HybridSearchUseCase(
+        unit_of_work_factory=factory,
+        permission_checker=mock_permission_checker,
+        embedding_provider=mock_embedding_provider,
+    )
+
+    with pytest.raises(ValueError, match="expected 1536, got 1024"):
+        await use_case.execute(
+            user_id="user-1",
+            input_data=HybridSearchInput(collection_id=coll_id, query="search"),
+        )
+
+
+def test_hybrid_search_globally_ranks_vector_candidates_across_indexes() -> None:
+    chunk_id = uuid4()
+    first = {
+        "chunk_id": chunk_id,
+        "vector_score": 0.8,
+        "_channel_ranks": {"vector": 1},
+        "content": "same chunk",
+    }
+    other = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.7,
+        "_channel_ranks": {"vector": 2},
+        "content": "other",
+    }
+    stronger_from_other_index = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.9,
+        "_channel_ranks": {"vector": 1},
+        "content": "stronger",
+    }
+
+    merged = HybridSearchUseCase._merge_index_rankings(
+        [[first, other], [stronger_from_other_index]],
+        limit=10,
+        retrieval_mode="vector",
+    )
+
+    assert [item["chunk_id"] for item in merged] == [
+        stronger_from_other_index["chunk_id"],
+        chunk_id,
+        other["chunk_id"],
+    ]
+    assert merged[0]["score"] > merged[1]["score"] > merged[2]["score"]
+
+
+def test_hybrid_search_does_not_boost_a_chunk_visible_in_multiple_indexes() -> None:
+    shared_chunk = uuid4()
+    weaker_copy = {
+        "chunk_id": shared_chunk,
+        "vector_score": 0.8,
+        "_channel_ranks": {"vector": 2},
+        "content": "same logical chunk",
+    }
+    stronger_copy = {
+        "chunk_id": shared_chunk,
+        "vector_score": 0.8,
+        "_channel_ranks": {"vector": 1},
+        "content": "same logical chunk",
+    }
+    other = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.7,
+        "_channel_ranks": {"vector": 1},
+    }
+
+    merged = HybridSearchUseCase._merge_index_rankings(
+        [[weaker_copy], [stronger_copy, other]],
+        limit=10,
+        retrieval_mode="vector",
+    )
+
+    assert len(merged) == 2
+    assert merged[0]["chunk_id"] == shared_chunk
+    assert merged[0]["score"] == pytest.approx(1 / 61)
+
+
+def test_hybrid_search_combines_fts_ranks_by_search_index_configuration() -> None:
+    shared_chunk = uuid4()
+    russian_shared = {
+        "chunk_id": shared_chunk,
+        "fts_score": 0.7,
+        "_channel_ranks": {"fts": 1},
+        "_channel_groups": {"fts": "russian"},
+    }
+    simple_shared = {
+        "chunk_id": shared_chunk,
+        "fts_score": 0.5,
+        "_channel_ranks": {"fts": 1},
+        "_channel_groups": {"fts": "simple"},
+    }
+    russian_only = {
+        "chunk_id": uuid4(),
+        "fts_score": 0.4,
+        "_channel_ranks": {"fts": 2},
+        "_channel_groups": {"fts": "russian"},
+    }
+    simple_only = {
+        "chunk_id": uuid4(),
+        "fts_score": 0.3,
+        "_channel_ranks": {"fts": 2},
+        "_channel_groups": {"fts": "simple"},
+    }
+
+    merged = HybridSearchUseCase._merge_index_rankings(
+        [[russian_shared, russian_only], [simple_shared, simple_only]],
+        limit=10,
+        retrieval_mode="fts",
+    )
+
+    assert merged[0]["chunk_id"] == shared_chunk
+    assert merged[0]["score"] == pytest.approx(1 / 61)
+    assert merged[1]["score"] == pytest.approx(1 / 62)
+    assert merged[2]["score"] == pytest.approx(1 / 63)
+
+
+def test_hybrid_search_fuses_channel_ranks_globally_across_indexes() -> None:
+    vector_favorite = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.9,
+        "fts_score": 0.2,
+        "trigram_score": 0.0,
+        "_channel_ranks": {"vector": 1, "fts": 2},
+    }
+    lexical_favorite = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.8,
+        "fts_score": 0.9,
+        "trigram_score": 0.0,
+        "_channel_ranks": {"vector": 1, "fts": 1},
+    }
+
+    merged = HybridSearchUseCase._merge_index_rankings(
+        [[vector_favorite], [lexical_favorite]],
+        limit=10,
+        vector_weight=0.4,
+        fts_weight=0.6,
+        trigram_weight=0,
+    )
+
+    assert [item["chunk_id"] for item in merged] == [
+        lexical_favorite["chunk_id"],
+        vector_favorite["chunk_id"],
+    ]
+    assert merged[0]["score"] == pytest.approx(
+        0.4 / (60 + 2) + 0.6 / (60 + 1)
+    )
+    assert merged[1]["score"] == pytest.approx(
+        0.4 / (60 + 1) + 0.6 / (60 + 2)
+    )
+    assert all("_channel_ranks" not in item for item in merged)
+
+
+def test_hybrid_search_weighted_fusion_uses_global_channel_ranges() -> None:
+    vector_favorite = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.9,
+        "fts_score": 0.4,
+        "_channel_ranks": {"vector": 1, "fts": 2},
+    }
+    lexical_favorite = {
+        "chunk_id": uuid4(),
+        "vector_score": 0.8,
+        "fts_score": 0.9,
+        "_channel_ranks": {"vector": 2, "fts": 1},
+    }
+
+    merged = HybridSearchUseCase._merge_index_rankings(
+        [[vector_favorite], [lexical_favorite]],
+        limit=10,
+        fusion="weighted",
+        vector_weight=0.4,
+        fts_weight=0.6,
+        trigram_weight=0,
+    )
+
+    assert [item["chunk_id"] for item in merged] == [
+        lexical_favorite["chunk_id"],
+        vector_favorite["chunk_id"],
+    ]
+    assert [item["score"] for item in merged] == [pytest.approx(0.6), pytest.approx(0.4)]
 
 
 # --- MigrateCollectionUseCase ---

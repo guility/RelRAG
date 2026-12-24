@@ -6,6 +6,7 @@ from urllib.request import Request, urlopen
 
 import falcon.asgi
 
+from relrag.application.use_cases.embedding_validation import SUPPORTED_HNSW_DIMENSIONS
 from relrag.config import get_settings
 
 # Default dimensions for known models (fallback when API doesn't provide)
@@ -14,6 +15,8 @@ DEFAULT_MODEL_DIMENSIONS: dict[str, int] = {
     "text-embedding-3-large": 3072,
     "text-embedding-ada-002": 1536,
     "evraz-gte-qwen2-embed": 1024,
+    "giga-embeddings": 2048,
+    "ai-sage/Giga-Embeddings-instruct-480M-0826": 1024,
 }
 
 
@@ -31,7 +34,9 @@ def _fetch_models_sync(settings) -> list[dict]:
             for m in data.get("data", []):
                 mid = m.get("id", "")
                 if "embed" in mid.lower():
-                    dim = m.get("dimensions") or DEFAULT_MODEL_DIMENSIONS.get(mid, 1536)
+                    dim = int(m.get("dimensions") or DEFAULT_MODEL_DIMENSIONS.get(mid, 1536))
+                    if dim not in SUPPORTED_HNSW_DIMENSIONS:
+                        continue
                     models.append({"id": mid, "dimensions": dim})
     except Exception:
         pass
@@ -51,19 +56,17 @@ class ModelsResource:
 
         if not models:
             for mid, dim in DEFAULT_MODEL_DIMENSIONS.items():
-                models.append({"id": mid, "dimensions": dim})
+                if dim in SUPPORTED_HNSW_DIMENSIONS:
+                    models.append({"id": mid, "dimensions": dim})
             if settings.embedding_model and not any(
                 m["id"] == settings.embedding_model for m in models
             ):
-                models.insert(
-                    0,
-                    {
-                        "id": settings.embedding_model,
-                        "dimensions": DEFAULT_MODEL_DIMENSIONS.get(
-                            settings.embedding_model, 1536
-                        ),
-                    },
-                )
+                dim = DEFAULT_MODEL_DIMENSIONS.get(settings.embedding_model, 1536)
+                if dim in SUPPORTED_HNSW_DIMENSIONS:
+                    models.insert(
+                        0,
+                        {"id": settings.embedding_model, "dimensions": dim},
+                    )
 
         resp.media = {"items": models}
         resp.status = falcon.HTTP_200
