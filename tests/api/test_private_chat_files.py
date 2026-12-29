@@ -165,3 +165,114 @@ def test_retry_updates_old_private_index_after_enabling_vision(api, monkeypatch)
     conn.cursor.return_value.__aenter__.return_value.executemany = AsyncMock()
     assert client.simulate_put(url, json=body).status_code == 200
     embeddings.embed.assert_awaited_once_with(["Slide 123"])
+
+
+ATTACHMENT = {"filename": "a.txt", "content_base64": "aGVsbG8="}
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    [
+        ({"filename": " ", "content_base64": "AA=="}, 400),
+        ({"filename": "a.txt", "content_base64": "A" * 8200}, 413),
+        (ATTACHMENT, 413),
+    ],
+)
+def test_limits_name_encoded_and_decoded_length(api, monkeypatch, payload, expected):
+    client, conn, embeddings, url = api
+    monkeypatch.setattr("relrag.interfaces.api.resources.private_chat_files.MAX_BYTES", 1)
+    assert client.simulate_put(url, json=payload).status_code == expected
+    conn.execute.assert_not_called()
+    embeddings.embed.assert_not_awaited()
+
+
+@pytest.mark.parametrize("vision", [True, False])
+def test_parse_errors_never_publish_or_leak_details(api, monkeypatch, vision):
+    from relrag.application.dto.parsed_document import ParseResult
+    from relrag.domain.exceptions import VisionUnavailable
+
+    def parse(*args):
+        if vision:
+            raise VisionUnavailable("Vision not available")
+        return ParseResult("", {})
+
+    client, conn, embeddings, url = api
+    monkeypatch.setattr(registry, "parse_file", parse)
+    result = client.simulate_put(url, json=ATTACHMENT)
+    assert result.status_code == (503 if vision else 422)
+    if vision:
+        assert result.json["error"]["code"] == "VISION_UNAVAILABLE"
+    conn.execute.assert_not_called()
+    embeddings.embed.assert_not_awaited()
+
+
+def test_conflicting_digest_keeps_existing_index(api):
+    client, conn, embeddings, url = api
+    conn.execute.return_value.fetchone.return_value = None
+    assert client.simulate_put(url, json=ATTACHMENT).status_code == 409
+    embeddings.embed.assert_not_awaited()
+    assert conn.execute.await_count == 1
+
+
+@pytest.mark.parametrize("invalid_vector", [True, False])
+def test_failed_embedding_or_concurrent_publication_cannot_overwrite_ready_file(
+    api, invalid_vector
+):
+    client, conn, embeddings, url = api
+    conn.execute.return_value.fetchone.return_value = ("pending", None, None)
+    conn.execute.return_value.rowcount = 0
+    if invalid_vector:
+        embeddings.embed.return_value = [[]]
+    result = client.simulate_put(url, json=ATTACHMENT)
+    assert result.status_code == (500 if invalid_vector else 409)
+    query, args = conn.execute.await_args.args
+    assert "SET state='failed'" in query and "AND state='pending'" in query
+    assert tuple(map(str, args[:2])) == ("alice", url.split("/")[-1])
+    assert not conn.cursor.called
+
+
+def test_views_verify_owner_and_clip_only_the_matching_excerpt(api):
+    client, conn, _, url = api
+    row = conn.execute.return_value
+    row.fetchone.return_value = ("ready", "text", b"preview", True)
+    assert client.simulate_get(url, params={"view": "bad"}).status_code == 400
+    conn.execute.assert_not_called()
+    assert client.simulate_get(url).json == {"content": "text"}
+    assert client.simulate_get(url, params={"view": "status"}).json == {
+        "status": "ready",
+        "has_text": True,
+        "has_preview": True,
+    }
+    preview = client.simulate_get(url, params={"view": "preview"})
+    assert preview.content == b"preview" and preview.content_type == "application/octet-stream"
+    loc = {"type": "pdf_page", "page": 3, "version": 1}
+    row.fetchall.return_value = [(1, "text", loc)]
+    response = client.simulate_get(url, params={"view": "passages", "start": 1, "end": 3})
+    assert response.json == {
+        "passages": [{"chunk_id": "1", "location": loc, "start": 0, "end": 4, "content": "ex"}]
+    }
+    for call in conn.execute.await_args_list:
+        assert "owner_sub" in call.args[0] and "alice" in call.args[1]
+    row.fetchone.return_value = ("pending", "text", None, False)
+    assert client.simulate_get(url, params={"view": "preview"}).status_code == 404
+    assert client.simulate_get(url, params={"view": "passages"}).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "payload", [{"query": "q", "owner": "bob"}, {"query": " "}, {"query": "q", "limit": True}]
+)
+def test_bad_query_rejected_before_owner_lookup(api, payload):
+    client, conn, embeddings, url = api
+    assert client.simulate_post(url + "/search", json=payload).status_code == 400
+    conn.execute.assert_not_called()
+    embeddings.embed.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("rows", "status"), [([], 404), ([(1, "q", None, None, 0.0)], 409)])
+def test_empty_or_outdated_private_index_never_yields_a_hit(api, rows, status):
+    client, conn, _, url = api
+    conn.execute.return_value.fetchone.return_value = ("ready", None)
+    conn.execute.return_value.fetchall.return_value = rows
+    response = client.simulate_post(url + "/search", json={"query": "q"})
+    assert response.status_code == status
+    assert "data" not in response.json

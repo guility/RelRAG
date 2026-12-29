@@ -8,7 +8,7 @@
 
 ### Формат ошибок API
 
-Все ошибки API возвращаются в едином JSON-формате:
+Собственные маршруты `/v1/` возвращают ошибки в JSON. Совместимый API `/v1/vector_stores` сохраняет свой формат.
 
 ```json
 {
@@ -22,11 +22,25 @@
 
 | Поле | Описание |
 |------|----------|
-| `code` | Код ошибки: `PERMISSION_DENIED`, `NOT_FOUND`, `VALIDATION_ERROR`, `DUPLICATE_DOCUMENT`, `UNAUTHORIZED`, `INTERNAL_ERROR` |
+| `code` | Машиночитаемый код ошибки |
 | `message` | Человекочитаемое описание |
 | `details` | Дополнительные данные (опционально) |
 
-HTTP-коды: 400 (validation), 401 (unauthorized), 403 (permission denied), 404 (not found), 409 (conflict), 500 (internal).
+| HTTP | Код по умолчанию |
+|------|------------------|
+| 400, 422 | `VALIDATION_ERROR` |
+| 401 | `UNAUTHORIZED` |
+| 403 | `PERMISSION_DENIED` |
+| 404 | `NOT_FOUND` |
+| 405 | `METHOD_NOT_ALLOWED` |
+| 409 | `CONFLICT` |
+| 413 | `PAYLOAD_TOO_LARGE` |
+| 429 | `RATE_LIMITED` |
+| 500 | `INTERNAL_ERROR` |
+| 503 | `SERVICE_UNAVAILABLE` |
+| 504 | `GATEWAY_TIMEOUT` |
+
+Обработчик сохраняет более точный код, если его передала операция. Например, при недоступности распознавания изображений загрузка возвращает HTTP 503 и `VISION_UNAVAILABLE`. Для статуса вне таблицы без собственного кода используется `HTTP_<номер>`.
 
 ---
 
