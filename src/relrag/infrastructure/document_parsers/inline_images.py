@@ -72,11 +72,11 @@ def with_transcript_times(text: str, original: str | None = None) -> str:
 def markdown_images(text: str, images: ImageReader, lookup: Lookup | None = None) -> str:
     if "data:image/" not in text.lower() and lookup is None:
         return text
-    definitions = {m[1].casefold(): m[2] for m in _DEFINITION.finditer(text)}
+    definitions = {m[1].strip().casefold(): m[2] for m in _DEFINITION.finditer(text)}
     used: set[str] = set()
 
     def replace(m: re.Match[str]) -> str:
-        label = (m[2] or m[1]).casefold()
+        label = (m[2] or m[1]).strip().casefold()
         direct = m[3] or m[4]
         ref = direct or definitions.get(label)
         if not ref:
@@ -98,6 +98,6 @@ def markdown_images(text: str, images: ImageReader, lookup: Lookup | None = None
     result = re.sub(r"<img\b[^<>]*>", html_image, text, flags=re.I)
     result = _IMAGE.sub(replace, result)
     result = _DEFINITION.sub(
-        lambda m: "" if m[1].casefold() in used or _DATA.fullmatch(m[2]) else m[0], result
+        lambda m: "" if m[1].strip().casefold() in used or _DATA.fullmatch(m[2]) else m[0], result
     )
     return with_transcript_times(replace_data(result, images), text)

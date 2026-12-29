@@ -227,8 +227,9 @@ def test_html_neighbouring_images_have_separate_ordinals(gateway, uri):
     assert len(gateway) == 1
 
 
-def test_markdown_reuses_one_screenshot_at_both_timecodes(gateway, uri):
-    md = f"00:12\n![Экран][a]\n00:25\n![Повтор][a]\n\n[a]: {uri}\n"
+@pytest.mark.parametrize(("label", "reference"), [("a", "a"), ("a", " A "), (" A ", "a")])
+def test_markdown_reuses_one_screenshot_at_both_timecodes(gateway, uri, label, reference):
+    md = f"00:12\n![Экран][{reference}]\n00:25\n![Повтор][a]\n\n[{label}]: {uri}\n"
     result = parse_file(md.encode(), "transcript.md")
     assert result.text.count("План продаж 42") == 2
     assert (
