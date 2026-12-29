@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
 from pathlib import Path
 from urllib.parse import unquote_to_bytes
 from uuid import UUID
@@ -84,7 +85,7 @@ def _get_part_filename(part: object, fallback_index: int) -> str:
     return decoded if decoded else f"file_{fallback_index}"
 
 
-def _sse_event(event: str, data: dict) -> bytes:
+def _sse_event(event: str, data: dict[str, object]) -> bytes:
     """Format one Server-Sent Event (event + data)."""
     payload = json.dumps(data, ensure_ascii=False)
     return f"event: {event}\ndata: {payload}\n\n".encode()
@@ -200,8 +201,8 @@ class DocumentsResource:
             resp.status = falcon.HTTP_400
             resp.media = {"error": "Invalid collection_id"}
             return
-        created: list[dict] = []
-        errors: list[dict] = []
+        created: list[dict[str, object]] = []
+        errors: list[dict[str, object]] = []
         for data, filename in files:
             try:
                 out = await _load_file(self._load_document, user_id, collection_id, data, filename)
@@ -281,11 +282,11 @@ class DocumentsStreamResource:
 
     async def _stream_upload_events(
         self, user_id: str, collection_id: UUID, files: list[tuple[bytes, str]]
-    ):
+    ) -> AsyncIterator[bytes]:
         """Async generator yielding SSE events: progress (per file) then done."""
         total = len(files)
-        created: list[dict] = []
-        errors: list[dict] = []
+        created: list[dict[str, object]] = []
+        errors: list[dict[str, object]] = []
 
         for index, (data, filename) in enumerate(files):
             yield _sse_event(
@@ -388,7 +389,7 @@ class DocumentResource:
             resp.media = {"error": "Permission denied"}
 
 
-def _document_to_dict(d: DocumentOutput) -> dict:
+def _document_to_dict(d: DocumentOutput) -> dict[str, object]:
     return {
         "id": str(d.id),
         "content": d.content,

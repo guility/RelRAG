@@ -1,12 +1,14 @@
 """Hybrid search use case - vector + full-text."""
 
 from collections import defaultdict
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 from uuid import UUID
 
 from relrag.application.benchmark_embedding import BenchmarkEmbedding
-from relrag.application.ports import EmbeddingProvider, PermissionChecker
+from relrag.application.ports import EmbeddingProvider, PermissionChecker, UnitOfWorkFactory
 from relrag.application.search_timing import SearchTiming
 from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.domain.exceptions import PermissionDenied
@@ -58,7 +60,7 @@ class HybridSearchUseCase:
 
     def __init__(
         self,
-        unit_of_work_factory: type,
+        unit_of_work_factory: UnitOfWorkFactory,
         permission_checker: PermissionChecker,
         embedding_provider: EmbeddingProvider,
         scope_strategy: Literal["per_index", "shared_table"] = "per_index",
@@ -137,37 +139,37 @@ class HybridSearchUseCase:
         if timing:
             timing.start("other")
         async with self._uow_factory() as uow:
-            search_args = {
-                "query_embedding": embedding,
-                "query_fts": input_data.query,
-                "vector_weight": input_data.vector_weight,
-                "fts_weight": input_data.fts_weight,
-                "trigram_weight": input_data.trigram_weight,
-                "candidate_limit": input_data.candidate_limit,
-                "fusion": input_data.fusion,
-                "retrieval_mode": input_data.retrieval_mode,
-                "ef_search": input_data.ef_search,
-                "timing": timing,
-                "rrf_k": input_data.rrf_k,
-                "trigram_threshold": input_data.trigram_threshold,
-                "trigram_mode": input_data.trigram_mode,
-                "property_filters": input_data.filters,
-                "allow_managed": input_data.allow_managed,
-            }
+            search = partial(
+                uow.chunks.search,
+                query_embedding=embedding,
+                query_fts=input_data.query,
+                vector_weight=input_data.vector_weight,
+                fts_weight=input_data.fts_weight,
+                trigram_weight=input_data.trigram_weight,
+                candidate_limit=input_data.candidate_limit,
+                fusion=input_data.fusion,
+                retrieval_mode=input_data.retrieval_mode,
+                ef_search=input_data.ef_search,
+                timing=timing,
+                rrf_k=input_data.rrf_k,
+                trigram_threshold=input_data.trigram_threshold,
+                trigram_mode=input_data.trigram_mode,
+                property_filters=input_data.filters,
+                allow_managed=input_data.allow_managed,
+            )
+            results: Sequence[Mapping[str, Any]]
             if self._scope_strategy == "shared_table":
-                results = await uow.chunks.search(
+                results = await search(
                     collection_ids=search_collection_ids,
                     limit=input_data.limit,
-                    **search_args,
                 )
             else:
                 per_index_results = []
                 for collection_id in search_collection_ids:
                     per_index_results.append(
-                        await uow.chunks.search(
+                        await search(
                             collection_id=collection_id,
                             limit=max(input_data.limit, input_data.candidate_limit),
-                            **search_args,
                         )
                     )
                 if timing:
@@ -244,7 +246,7 @@ class HybridSearchUseCase:
 
     @staticmethod
     def _merge_index_rankings(
-        result_groups: list[list[dict[str, Any]]],
+        result_groups: Sequence[Sequence[Mapping[str, Any]]],
         *,
         limit: int,
         fusion: str = "rrf",

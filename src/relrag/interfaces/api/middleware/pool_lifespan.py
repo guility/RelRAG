@@ -1,5 +1,6 @@
 """Pool lifespan middleware - opens pool on startup, closes on shutdown."""
 
+from collections.abc import Mapping
 from typing import Any
 
 from psycopg_pool import AsyncConnectionPool
@@ -12,13 +13,13 @@ class PoolLifespanMiddleware:
         self._pool = pool
 
     async def process_startup(
-        self, scope: dict[str, Any], event: dict[str, Any]
+        self, scope: Mapping[str, Any], event: Mapping[str, Any]
     ) -> None:
         """Open pool when ASGI server starts."""
         await self._pool.open()
 
     async def process_shutdown(
-        self, scope: dict[str, Any], event: dict[str, Any]
+        self, scope: Mapping[str, Any], event: Mapping[str, Any]
     ) -> None:
         """Close pool when ASGI server shuts down."""
         await self._pool.close()

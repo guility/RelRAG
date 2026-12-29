@@ -23,7 +23,7 @@ def upgrade() -> None:
 
     op.add_column(
         "collection",
-        sa.Column("classification", sa.String(20), nullable=False, server_default="public"),
+        sa.Column("classification", sa.String(20), nullable=False, server_default="confidential"),
     )
     op.add_column(
         "collection",

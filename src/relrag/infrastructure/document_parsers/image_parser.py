@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from relrag.application.index_timing import measure
 from relrag.domain.value_objects import PropertyType
@@ -36,6 +36,27 @@ def _get_ocr_engine() -> Any:
     return _OCR_ENGINE
 
 
+def _tiff_preview(source: Image.Image, frames: int) -> bytes:
+    """Keep one-based frame numbers in the PDF viewer. Encode one page at a time."""
+    from pypdf import PdfWriter
+
+    output = io.BytesIO()
+    if frames == 1:
+        source.seek(0)
+        ImageOps.exif_transpose(source).convert("RGB").save(output, format="PNG")
+    else:
+        writer = PdfWriter()
+        for index in range(frames):
+            source.seek(index)
+            page = io.BytesIO()
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            image.thumbnail((1920, 1920))
+            image.save(page, format="PDF", quality=90)
+            writer.append(page)
+        writer.write(output)
+    return output.getvalue()
+
+
 def parse_image(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Retain the OCR path when vision is disabled."""
     properties: dict[str, tuple[str, PropertyType]] = {}
@@ -62,10 +83,7 @@ def parse_image(data: bytes, filename: str | None = None, *, images: ImageReader
                 text, segments = join_source_parts(parts, separator="\n")
                 described = ParseResult(text, properties, segments)
                 if source.format == "TIFF":
-                    source.seek(0)
-                    preview = io.BytesIO()
-                    source.convert("RGB").save(preview, format="PNG")
-                    described.preview = preview.getvalue()
+                    described.preview = _tiff_preview(source, frames)
                 return described
             image = source.convert("RGB")
     except (UnidentifiedImageError, OSError, EOFError, Image.DecompressionBombError) as exc:

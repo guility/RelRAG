@@ -6,47 +6,6 @@ from uuid import UUID
 from relrag.domain.value_objects import SourceSegment
 
 
-def map_chunk_locations(
-    content: str,
-    chunks: list[str],
-    source_segments: list[SourceSegment] | None,
-    chunk_overlap: int = 0,
-) -> list[dict[str, object] | None]:
-    """Return the source location containing each chunk's first indexed character."""
-    if not source_segments:
-        return [None] * len(chunks)
-
-    locations: list[dict[str, object] | None] = []
-    search_from = 0
-    for chunk in chunks:
-        start = content.find(chunk, search_from)
-        if start < 0:
-            start = content.find(chunk)
-        if start < 0:
-            locations.append(None)
-            continue
-
-        end = start + len(chunk)
-        overlapping = [
-            segment
-            for segment in source_segments
-            if segment.start < end and segment.end > start
-        ]
-        if overlapping:
-            # A chunk may cross a page or slide boundary. Focus the source
-            # segment containing its first indexed character when possible.
-            segment = next(
-                (item for item in overlapping if item.start <= start < item.end),
-                overlapping[0],
-            )
-            locations.append(segment.location)
-        else:
-            locations.append(None)
-        search_from = start + max(1, len(chunk) - max(0, chunk_overlap))
-
-    return locations
-
-
 def with_timecode(text: str, location: dict[str, object]) -> str:
     time = location.get("timecode")
     if time and not text.lstrip().startswith(str(time)):

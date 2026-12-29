@@ -11,6 +11,7 @@ import pytest
 from falcon.testing import TestClient as Client
 
 from relrag.infrastructure.auth.obo import ChunkingTarget, issue_obo_assertion
+from relrag.infrastructure.persistence.postgres.chunk_settings import PostgresProfileStore
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.chunk_settings import ChunkSettingsResource
 
@@ -30,7 +31,7 @@ def app():
     site = falcon.asgi.App(middleware=[AuthMiddleware(obo_secret=secret, require_passthrough=True)])
     site.add_route(
         "/v1/external/files/chunking/{knowledge_id}",
-        ChunkSettingsResource(SimpleNamespace(connection=connect), permissions),
+        ChunkSettingsResource(PostgresProfileStore(SimpleNamespace(connection=connect)), permissions),
     )
 
     def post(body, *, scope=kb, path=kb):

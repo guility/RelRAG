@@ -8,7 +8,7 @@ from openpyxl import Workbook
 from pptx import Presentation
 from pptx.util import Inches
 
-from relrag.application.use_cases.document.source_locations import map_chunk_locations
+from relrag.application.use_cases.document.source_locations import anchored_chunks
 from relrag.domain.value_objects import SourceSegment
 from relrag.infrastructure.document_parsers import pdf_parser
 from relrag.infrastructure.document_parsers.registry import parse_file
@@ -22,33 +22,26 @@ def test_chunk_locations_follow_the_source_segment_of_each_chunk() -> None:
         SourceSegment(split, len(text), {"version": 1, "type": "pdf_page", "page": 2}),
     ]
 
-    assert map_chunk_locations(
-        text,
-        ["The first page has its own text.", "The next page has a different section."],
-        segments,
-    ) == [
+    chunks, locations = anchored_chunks(text, segments, lambda unit: [unit])
+    assert chunks == ["The first page has its own text.", "The next page has a different section."]
+    assert locations == [
         {"version": 1, "type": "pdf_page", "page": 1},
         {"version": 1, "type": "pdf_page", "page": 2},
     ]
 
 
-def test_overlapping_repeated_chunks_advance_by_the_chunk_stride() -> None:
+def test_repeated_chunks_keep_their_own_page_across_overlaps() -> None:
     text = "x" * 20
     segments = [
         SourceSegment(0, 10, {"version": 1, "type": "pdf_page", "page": 1}),
         SourceSegment(10, len(text), {"version": 1, "type": "pdf_page", "page": 2}),
     ]
 
-    locations = map_chunk_locations(text, ["xxxx"] * 6, segments, chunk_overlap=2)
-
-    assert locations == [
-        {"version": 1, "type": "pdf_page", "page": 1},
-        {"version": 1, "type": "pdf_page", "page": 1},
-        {"version": 1, "type": "pdf_page", "page": 1},
-        {"version": 1, "type": "pdf_page", "page": 1},
-        {"version": 1, "type": "pdf_page", "page": 1},
-        {"version": 1, "type": "pdf_page", "page": 2},
-    ]
+    chunks, locations = anchored_chunks(
+        text, segments, lambda unit: [unit[i:i+4] for i in range(0, len(unit) - 3, 2)]
+    )
+    assert chunks == ["xxxx"] * 8
+    assert locations == [segments[0].location] * 4 + [segments[1].location] * 4
 
 
 def test_pdf_parser_records_one_based_page_locations(monkeypatch) -> None:

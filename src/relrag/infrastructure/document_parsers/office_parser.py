@@ -82,4 +82,6 @@ def parse_doc(data: bytes, filename: str | None = None, *, images: ImageReader |
 def parse_xls(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Convert a legacy .xls file to temporary .xlsx and extract its cells."""
     converted = _convert_with_libreoffice(data, "xls", "xlsx")
-    return _set_source_properties(parse_xlsx(converted, images=images), filename, "xls")
+    result = _set_source_properties(parse_xlsx(converted, images=images), filename, "xls")
+    result.preview = converted
+    return result

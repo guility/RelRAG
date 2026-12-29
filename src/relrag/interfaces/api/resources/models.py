@@ -6,7 +6,7 @@ import falcon.asgi
 import httpx
 
 from relrag.application.use_cases.embedding_validation import SUPPORTED_HNSW_DIMENSIONS
-from relrag.config import get_settings
+from relrag.config import Settings, get_settings
 
 # Default dimensions for known models (fallback when API doesn't provide)
 DEFAULT_MODEL_DIMENSIONS: dict[str, int] = {
@@ -19,9 +19,9 @@ DEFAULT_MODEL_DIMENSIONS: dict[str, int] = {
 }
 
 
-def _fetch_models_sync(settings) -> list[dict]:
+def _fetch_models_sync(settings: Settings) -> list[dict[str, str | int]]:
     """Fetch models from embedding API (sync, run in executor)."""
-    models: list[dict] = []
+    models: list[dict[str, str | int]] = []
     url = f"{settings.embedding_api_url.rstrip('/')}/models"
     headers = {"Accept": "application/json"}
     if settings.embedding_api_key:
@@ -47,7 +47,7 @@ def _fetch_models_sync(settings) -> list[dict]:
 class ModelsResource:
     """GET /v1/models - list embedding models from embedding API."""
 
-    async def on_get(self, req, resp) -> None:
+    async def on_get(self, req: falcon.asgi.Request, resp: falcon.asgi.Response) -> None:
         """Return available embedding models with dimensions."""
         import asyncio
 

@@ -1,10 +1,28 @@
 """Chunk repository port."""
 
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, NotRequired, Protocol, TypedDict
 from uuid import UUID
 
 from relrag.application.search_timing import SearchTiming
 from relrag.domain.entities import Chunk
+
+
+class SearchRow(TypedDict):
+    """Ranked chunk and its authorized document properties."""
+
+    chunk_id: UUID
+    pack_id: UUID
+    document_id: UUID
+    content: str
+    vector_score: float
+    fts_score: float
+    trigram_score: float
+    score: float
+    doc_props: NotRequired[dict[str, object] | None]
+    source_location: NotRequired[dict[str, object] | None]
+    ef_search: NotRequired[int]
+    _channel_ranks: NotRequired[dict[str, int]]
+    _channel_groups: NotRequired[dict[str, str]]
 
 
 class ChunkIdentity(NamedTuple):
@@ -45,4 +63,4 @@ class ChunkRepository(Protocol):
         ef_search: int | None = None,
         timing: SearchTiming | None = None,
         allow_managed: bool = False,
-    ) -> list[dict[str, object]]: ...
+    ) -> list[SearchRow]: ...

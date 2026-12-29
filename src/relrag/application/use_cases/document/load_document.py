@@ -85,9 +85,14 @@ class LoadDocumentUseCase:
 
     @staticmethod
     async def _target(
-        uow: UnitOfWork, source_hash: bytes, collection_id: UUID | None
+        uow: UnitOfWork, source_hash: bytes, collection_id: UUID | None, document_id: UUID | None
     ) -> tuple[Document | None, Pack | None]:
-        doc = await uow.documents.get_by_source_hash(source_hash)
+        if document_id is None:
+            doc = await uow.documents.get_by_source_hash(source_hash)
+        else:
+            doc = await uow.documents.get_by_id(document_id)
+            if not doc or doc.id != document_id or doc.source_hash != source_hash or doc.deleted_at:
+                raise SourceConflict("The indexed document changed before reindexing")
         if not doc or doc.deleted_at:
             return None, None
         packs, _ = await uow.packs.list(document_id=doc.id, collection_id=collection_id, limit=1)
@@ -123,11 +128,9 @@ class LoadDocumentUseCase:
         target_collection = collection_id if reindex else None
 
         managed_id = source.file_id if source and source.managed else None
+        pinned_id = source.document_id if reindex and source else None
         async with transaction_time("postgres_lookup"), self._uow_factory() as uow:
-            existing, previous_pack = await self._target(uow, source_hash, target_collection)
-            if reindex and source and source.document_id is not None:
-                if not existing or existing.id != source.document_id:
-                    raise SourceConflict("The indexed document changed before reindexing")
+            existing, previous_pack = await self._target(uow, source_hash, target_collection, pinned_id)
             if existing and previous_pack and not reindex:
                 timing.reuse_ratio = 1.0
                 with measure("publish"):
@@ -242,7 +245,7 @@ class LoadDocumentUseCase:
 
         async def prepare(uow: UnitOfWork) -> tuple[list[Chunk], Finish]:
             await lock_target(uow)
-            current, current_pack = await self._target(uow, source_hash, target_collection)
+            current, current_pack = await self._target(uow, source_hash, target_collection, pinned_id)
             if not reindex and current and current_pack:
                 # Another upload completed first. Reuse its index without replacing it.
                 timing.reuse_ratio = 1.0

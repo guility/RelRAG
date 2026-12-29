@@ -4,7 +4,12 @@ from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 from relrag.application.dto.chunking_config import ChunkingConfig
-from relrag.application.ports import Chunker, EmbeddingProvider, PermissionChecker
+from relrag.application.ports import (
+    Chunker,
+    EmbeddingProvider,
+    PermissionChecker,
+    UnitOfWorkFactory,
+)
 from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.domain.entities import Chunk
 from relrag.domain.exceptions import NotFound, PermissionDenied
@@ -16,7 +21,7 @@ class MigrateCollectionUseCase:
 
     def __init__(
         self,
-        unit_of_work_factory: type,
+        unit_of_work_factory: UnitOfWorkFactory,
         permission_checker: PermissionChecker,
         chunker: Chunker,
         embedding_provider: EmbeddingProvider,

@@ -15,6 +15,16 @@ PREFER = {"Accept": f"{BINARY}, application/json;q=0.5"}
 
 class Resource:
     async def on_get(self, req, resp, **params):
+        if req.get_param("view") == "denied":
+            raise falcon.HTTPForbidden()
+        if req.get_param("view") == "invalid":
+            resp.status = falcon.HTTP_400
+            resp.media = {"error": "Invalid filter"}
+            return
+        if req.get_param("view") == "offline":
+            resp.status = falcon.HTTP_503
+            resp.media = {"error": "embeddings_unavailable"}
+            return
         if req.get_param("view") == "preview":
             resp.content_type = "application/octet-stream"
             resp.data = b"\xff\x01"
@@ -88,7 +98,7 @@ def test_errors_and_binary_previews(client):
     assert preview.headers["cache-control"] == "private, no-store"
     missing = client.simulate_get(CONTENT + "?view=missing", headers=PREFER)
     assert missing.status_code == 404
-    assert missing.json["title"].startswith("404")
+    assert missing.json["error"] == {"code": "NOT_FOUND", "message": "Not Found"}
     assert missing.headers["cache-control"] == "private, no-store"
 
 
@@ -99,3 +109,25 @@ def test_standard_routes_unchanged(client, path):
     result = client.simulate_get(path, headers=PREFER)
     assert result.json == PAYLOAD
     assert "cache-control" not in result.headers
+
+
+@pytest.mark.parametrize("view,code", [("denied", "PERMISSION_DENIED"), ("invalid", "VALIDATION_ERROR"), ("offline", "embeddings_unavailable")])
+def test_native_api_error_contract(client, view, code):
+    response = client.simulate_get(CONTENT + "?view=" + view, headers=PREFER)
+    assert response.json["error"]["code"] == code
+    assert response.json["error"]["message"]
+    assert response.content_type.startswith("application/json")
+    assert response.headers["cache-control"] == "private, no-store"
+
+
+def test_vector_store_error_contract_remains_unchanged(client):
+    response = client.simulate_get("/v1/vector_stores/id/search?view=invalid", headers=PREFER)
+    assert response.json == {"error": "Invalid filter"}
+
+
+def test_existing_api_error_keeps_details_and_code():
+    from relrag.interfaces.api.errors import native_error
+
+    body = {"error": {"code": "VALIDATION_ERROR", "message": "Invalid", "details": {"field": "format"}}}
+    assert native_error(400, body) == body
+    assert native_error(500, {"error": "internal database details"})["error"]["message"] == "Internal Server Error"

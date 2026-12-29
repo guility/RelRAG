@@ -1,13 +1,17 @@
 """Negotiate the representation of native RelRAG responses before serialization."""
 
+import json
+
 import falcon.asgi
 import msgspec
+
+from relrag.interfaces.api.errors import native_error
 
 MSGPACK = "application/msgpack"
 
 
 class PassthroughResponse:
-    """Keep standard vector stores, errors and file bytes on their original wire format."""
+    """Keep vector stores and file bytes on their original wire format."""
 
     async def process_response(
         self,
@@ -16,7 +20,18 @@ class PassthroughResponse:
         resource: object,
         req_succeeded: bool,
     ) -> None:
-        route = req.uri_template or ""
+        route = req.uri_template or req.path
+        if resp.status_code >= 400 and route.startswith("/v1/") and not route.startswith("/v1/vector_stores"):
+            payload = resp.media
+            if payload is None and resp.data:
+                try:
+                    payload = json.loads(resp.data)
+                except (ValueError, UnicodeError):
+                    payload = None
+            resp.data = None
+            resp.text = None
+            resp.content_type = "application/json"
+            resp.media = native_error(resp.status_code, payload)
         if not (
             route.startswith("/v1/external/")
             or route == "/v1/collections/{collection_id}/search"

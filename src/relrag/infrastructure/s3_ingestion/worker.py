@@ -206,6 +206,13 @@ class S3IngestionWorker:
     async def _ensure_worker_permission(self) -> None:
         async with self.pool.connection() as conn:
             async with conn.transaction():
+                cursor = await conn.execute(
+                    "SELECT classification FROM collection WHERE id = %s AND deleted_at IS NULL FOR SHARE",
+                    (self.collection_id,),
+                )
+                row = await cursor.fetchone()
+                if not row or row[0] != self.domain.name:
+                    raise RuntimeError("S3 domain does not match the active collection classification")
                 await conn.execute(
                     """
                     INSERT INTO permission (id, collection_id, subject, role_id, actions_override, created_at, created_by)

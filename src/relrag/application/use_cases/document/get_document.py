@@ -3,7 +3,7 @@
 from uuid import UUID
 
 from relrag.application.dto.document_dto import DocumentOutput
-from relrag.application.ports import PermissionChecker
+from relrag.application.ports import PermissionChecker, UnitOfWorkFactory
 from relrag.domain.exceptions import NotFound, PermissionDenied
 from relrag.domain.value_objects import PermissionAction
 
@@ -13,7 +13,7 @@ class GetDocumentUseCase:
 
     def __init__(
         self,
-        unit_of_work_factory: type,
+        unit_of_work_factory: UnitOfWorkFactory,
         permission_checker: PermissionChecker,
     ) -> None:
         self._uow_factory = unit_of_work_factory

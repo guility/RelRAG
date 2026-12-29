@@ -46,7 +46,7 @@ def _map_metadata(core_props: object) -> dict[str, tuple[str, PropertyType]]:
         if ptype == PropertyType.DATE and hasattr(val, "isoformat"):
             str_val = val.isoformat()
         else:
-            str_val = normalize_value_for_storage(val)
+            str_val = normalize_value_for_storage(str(val))
         result[canonical_key] = (str_val, ptype)
     return result
 

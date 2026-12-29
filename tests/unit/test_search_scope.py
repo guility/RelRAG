@@ -85,3 +85,15 @@ def test_knowledge_id_filter_matches_logical_file_membership_in_scoped_collectio
     assert "lf.collection_id = ANY(%s)" in conditions[0]
     assert "OpenWebUI-Knowledge-Ids" in conditions[0]
     assert params == [[collection_id], ["open-webui-knowledge-id"], ["open-webui-knowledge-id"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("classification", ["public", "confidential"])
+async def test_anonymous_requires_explicit_grant_and_never_fans_out(classification):
+    wanted = uuid4()
+    checker, _ = _checker_for(classification=classification, public_indexes=(uuid4(),))
+    assert await checker.resolve_search_scope("anonymous", wanted) == []
+    checker, _ = _checker_for(
+        classification=classification, readable=((wanted, classification),), public_indexes=(uuid4(),)
+    )
+    assert await checker.resolve_search_scope("anonymous", wanted) == [wanted]

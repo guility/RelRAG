@@ -3,13 +3,13 @@
 import json
 import re
 from collections import defaultdict
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from pgvector import Vector
 from psycopg import AsyncConnection, sql
 
-from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
+from relrag.application.ports.repositories.chunk_repository import ChunkIdentity, SearchRow
 from relrag.application.search_timing import SearchTiming
 from relrag.application.use_cases.embedding_validation import (
     HALFVEC_HNSW_DIMENSIONS,
@@ -237,7 +237,7 @@ class PostgresChunkRepository:
         ef_search: int | None = None,
         timing: SearchTiming | None = None,
         allow_managed: bool = False,
-    ) -> list[dict[str, Any]]:
+    ) -> list[SearchRow]:
         """Fuse independent candidate lists for one or more authorized Search Indexes.
 
         ``collection_ids`` is an internal, permission-resolved scope supplied by
@@ -338,6 +338,59 @@ class PostgresChunkRepository:
             "where_extra": where_extra,
         }
 
+        # HNSW visits the shared graph before testing membership. For a small
+        # KB, a bounded pack-index scan can score every permitted chunk instead.
+        # This probe is a cost hint only. Each ranking statement resolves all
+        # permissions again in its own snapshot, without a pack or chunk cap.
+        small_scope = False
+        eligible = sql.SQL("""
+            SELECT p.id, p.document_id FROM pack p
+            JOIN document d ON d.id = p.document_id
+            {base_where} {where_extra}
+        """).format(base_where=base_where, where_extra=where_extra)
+        if knowledge_ids and retrieval_mode != "fts":
+            probe = await self._conn.execute(
+                sql.SQL("""
+                WITH sample AS MATERIALIZED ({eligible} LIMIT 257)
+                SELECT CASE WHEN (SELECT count(*) FROM sample) > 256 THEN false
+                       ELSE NOT EXISTS (
+                           SELECT 1 FROM sample s CROSS JOIN LATERAL (
+                               SELECT 1 FROM chunk c WHERE c.pack_id = s.id OFFSET 0
+                           ) part OFFSET 16000
+                       ) END AS small_scope
+                """).format(eligible=eligible).as_string(),
+                [scope_ids, *filter_params],
+            )
+            size_row = await probe.fetchone()
+            small_scope = bool(size_row and size_row[0] is True)
+            if small_scope:
+                # The planner cannot see the measured bound. Compiling these
+                # joins costs more than the small scan. Reset at transaction end.
+                await self._conn.execute("SET LOCAL jit = off")
+
+        # OFFSET 0 keeps the indexed, parameterized pack lookup below the
+        # similarity predicate. Fetch properties only for the winning rows.
+        scoped_rank = sql.SQL("""
+            {guard}
+            WITH eligible_packs AS MATERIALIZED ({eligible})
+            SELECT p.id, p.pack_id, p.document_id, p.content, p.channel_score,
+                   props.doc_props, p.source_location
+            FROM (
+                SELECT c.id, c.pack_id, eligible.document_id, c.content,
+                       {score} AS channel_score, c.source_location
+                FROM eligible_packs eligible CROSS JOIN LATERAL (
+                    SELECT id, pack_id, content, embedding, source_location
+                    FROM chunk c WHERE c.pack_id = eligible.id OFFSET 0
+                ) c
+                WHERE {condition}
+                ORDER BY channel_score DESC, c.id
+                LIMIT %s
+            ) p
+            {doc_props_sql}
+            ORDER BY p.channel_score DESC, p.id
+            {end}
+        """)
+
         applied_ef_search = None
         if retrieval_mode in {"hybrid", "vector"} and query_embedding:
             if timing:
@@ -398,7 +451,7 @@ class PostgresChunkRepository:
                 "check_end": sql.SQL(") hits ON true WHERE NOT guard.ok OR hits.id IS NOT NULL"),
                 "embedding_dimensions": sql.Literal(embedding_dimensions),
             }
-            if knowledge_ids and embedding_dimensions == 1024:
+            if knowledge_ids and not small_scope and embedding_dimensions == 1024:
                 # Preserve ordered HNSW scans across inherited segments. A hash join
                 # on pack would drain every index before sorting. This inner limit
                 # is on the unique pack PK only; the candidate limit follows all ACLs.
@@ -409,7 +462,18 @@ class PostgresChunkRepository:
                     ) p ON true
                     JOIN document d ON d.id = p.document_id
                 """)
-            if use_halfvec:
+            if small_scope:
+                dimension = vector_parts["embedding_dimensions"]
+                cursor = await self._conn.execute(
+                    scoped_rank.format(
+                        guard=check_sql, end=vector_parts["check_end"],
+                        eligible=eligible, doc_props_sql=doc_props_sql,
+                        score=sql.SQL("1 - (c.embedding::vector({0}) <=> %s::vector({0}))").format(dimension),
+                        condition=sql.SQL("guard.ok AND vector_dims(c.embedding) = {}").format(dimension),
+                    ).as_string(),
+                    [*check_params, scope_ids, *filter_params, query_embedding, candidate_limit],
+                )
+            elif use_halfvec:
                 # pgvector HNSW supports up to 2,000 dimensions for vector and
                 # 4,000 for halfvec. Use half precision only for ANN candidate
                 # generation, then rerank those candidates with stored float32
@@ -549,25 +613,35 @@ class PostgresChunkRepository:
                 "SELECT set_config(%s, %s, true)",
                 (threshold_setting, str(trigram_threshold)),
             )
-            cursor = await self._conn.execute(
-                sql.SQL("""
-                SELECT c.id, c.pack_id, p.document_id, c.content,
-                       {score_expression} AS channel_score,
-                       props.doc_props, c.source_location
-                {from_sql}
-                {doc_props_sql}
-                {base_where} AND {match_expression}
-                {where_extra}
-                ORDER BY {order_expression}
-                LIMIT %s
-                """).format(
-                    **search_parts,
-                    score_expression=score_expression,
-                    match_expression=match_expression,
-                    order_expression=order_expression,
-                ).as_string(),
-                [query_text, scope_ids, query_text, *filter_params, query_text, candidate_limit],
-            )
+            if small_scope:
+                cursor = await self._conn.execute(
+                    scoped_rank.format(
+                        guard=sql.SQL(""), end=sql.SQL(""),
+                        eligible=eligible, doc_props_sql=doc_props_sql,
+                        score=score_expression, condition=match_expression,
+                    ).as_string(),
+                    [scope_ids, *filter_params, query_text, query_text, candidate_limit],
+                )
+            else:
+                cursor = await self._conn.execute(
+                    sql.SQL("""
+                    SELECT c.id, c.pack_id, p.document_id, c.content,
+                           {score_expression} AS channel_score,
+                           props.doc_props, c.source_location
+                    {from_sql}
+                    {doc_props_sql}
+                    {base_where} AND {match_expression}
+                    {where_extra}
+                    ORDER BY {order_expression}
+                    LIMIT %s
+                    """).format(
+                        **search_parts,
+                        score_expression=score_expression,
+                        match_expression=match_expression,
+                        order_expression=order_expression,
+                    ).as_string(),
+                    [query_text, scope_ids, query_text, *filter_params, query_text, candidate_limit],
+                )
             channel_rows["trigram"] = await cursor.fetchall()
 
         if timing:
@@ -697,4 +771,4 @@ class PostgresChunkRepository:
 
         if timing:
             timing.start("other")
-        return results
+        return cast(list[SearchRow], results)

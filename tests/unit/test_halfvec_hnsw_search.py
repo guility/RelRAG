@@ -38,6 +38,8 @@ class FakeConnection:
             return FakeCursor([(self.collection_id, "simple", self.dimensions)])
         if "set_config('hnsw.ef_search'" in query:
             return FakeCursor([(int(params[0]),)])
+        if "AS small_scope" in query:
+            return FakeCursor([(False,)])
         if self.lexical and "AS channel_score" in query:
             return FakeCursor(self.vector_rows)
         if "WITH vector_candidates AS MATERIALIZED" in query or "c.embedding::vector(1024)" in query:
@@ -73,6 +75,7 @@ async def test_scoped_vector_keeps_ordered_stream_until_access_checked_limit():
         property_filters={"knowledge_id": {"eq": "kb"}},
     )
     [vector] = [q for q, _ in conn.calls if "WITH compatible" in q]
+    assert all("SET LOCAL jit" not in q for q, _ in conn.calls)
     assert "WHERE id = c.pack_id LIMIT 1" in vector
     assert vector.rindex("s3_external_file_tombstone") < vector.rindex("ORDER BY")
     assert vector.rindex("ORDER BY") < vector.rindex("LIMIT %s")
@@ -246,3 +249,37 @@ async def test_2048d_search_caps_hnsw_settings_to_supported_range(
     )
     assert ef_search_call == (expected_ef_search,)
     assert search_params[-4] == expected_ann_limit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dimensions", [1024, 2048])
+@pytest.mark.parametrize("mode", ["word_similarity", "similarity"])
+async def test_small_kb_ranks_only_authorized_chunks_before_metadata(dimensions, mode):
+    class SmallScope(FakeConnection):
+        async def execute(self, query, params=()):
+            cursor = await super().execute(query, params)
+            if "AS small_scope" in query:
+                assert "OpenWebUI-Knowledge-Ids" in query
+                assert "s3_external_file_tombstone" in query
+                return FakeCursor([(True,)])
+            return cursor
+
+    db = SmallScope(uuid4(), [], dimensions)
+    await PostgresChunkRepository(db).search(
+        [0.01] * dimensions, collection_id=db.collection_id,
+        query_fts="documentation validation requirements", property_filters={"knowledge_id": "kb"},
+        allow_managed=True, trigram_mode=mode,
+    )
+    exact = [(q, args) for q, args in db.calls if "eligible_packs AS MATERIALIZED" in q]
+    assert len(exact) == 2
+    statements = [q for q, _ in db.calls]
+    assert statements.index("SET LOCAL jit = off") < statements.index(exact[0][0])
+    for statement, args in exact:
+        assert statement.index("s3_external_file_tombstone") < statement.index("CROSS JOIN LATERAL")
+        assert statement.index("CROSS JOIN LATERAL") < statement.index("LIMIT %s") < statement.index("json_object_agg")
+        assert ["kb"] in args and "pack_id = eligible.id" in statement
+    assert "guard.ok" in exact[0][0] and "channel_score DESC" in exact[0][0]
+    assert "halfvec" not in exact[0][0]
+    expected = "word_similarity(%s, c.content)" if mode == "word_similarity" else "similarity(c.content, %s)"
+    assert expected in exact[1][0]
+    assert any("ts_rank_cd" in q and "eligible_packs" not in q for q, _ in db.calls)

@@ -19,8 +19,10 @@ from relrag.infrastructure.auth.keycloak_provider import KeycloakProvider
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
 from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
+from relrag.infrastructure.persistence.postgres.chunk_settings import PostgresProfileStore
 from relrag.infrastructure.persistence.postgres.connection import create_pool
 from relrag.infrastructure.persistence.postgres.managed_files import read_file
+from relrag.infrastructure.persistence.postgres.private_memories import PostgresMemoryStore
 from relrag.infrastructure.persistence.postgres.unit_of_work import (
     create_uow_factory,
 )
@@ -57,7 +59,7 @@ def main() -> None:
     print(f"RelRAG v{__version__}")
 
 
-def create_relrag_app():
+def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Response]:
     """Composition root - build Falcon app with all dependencies."""
     settings = get_settings()
     # Uvicorn configures its own loggers. Route only the sanitized timing
@@ -137,7 +139,9 @@ def create_relrag_app():
     search_resource = SearchResource(hybrid_search)
     vector_store_search_resource = VectorStoreSearchResource(hybrid_search)
     s3_file_resource = S3FileResource(pool, permission_checker, read_file)
-    private_memories = PrivateMemoriesResource(pool, settings=settings)
+    private_memories = PrivateMemoriesResource(
+        PostgresMemoryStore(pool, settings.memory_space, not settings.embedding_model_revision)
+    )
     chat_files = PrivateChatFiles(
         pool,
         embedding_provider,
@@ -152,7 +156,7 @@ def create_relrag_app():
     cors_origins = [
         o.strip() for o in settings.cors_origins.split(",") if o.strip()
     ]
-    app = falcon.asgi.App(
+    app = falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Response](
         middleware=[
             CORSMiddleware(cors_origins),
             PassthroughResponse(),
@@ -223,7 +227,7 @@ def create_relrag_app():
     app.add_route("/v1/external/files/{file_reference}/restore", s3_file_resource, suffix="restore")
     app.add_route(
         "/v1/external/files/chunking/{knowledge_id}",
-        ChunkSettingsResource(pool, permission_checker),
+        ChunkSettingsResource(PostgresProfileStore(pool), permission_checker),
     )
     app.add_route(
         "/v1/external/files/{file_reference}/reindex",
@@ -234,7 +238,7 @@ def create_relrag_app():
         s3_file_resource,
         suffix="content",
     )
-    app.add_route("/v1/collections/{collection_id}/s3/files", s3_file_resource)
+    app.add_route("/v1/collections/{collection_id}/s3/files", s3_file_resource, suffix="catalog")
     app.add_route("/v1/external/files/retention/{collection_id}", s3_file_resource, suffix="retention")
     app.add_route(
         "/v1/collections/{collection_id}/external/knowledge-memberships",

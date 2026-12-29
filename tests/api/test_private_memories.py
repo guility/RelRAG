@@ -122,7 +122,7 @@ def test_reindex_and_clear_are_scoped_to_one_owner(api):
     client, headers, conn, cursor = api
     conn.execute.return_value.fetchone.return_value = (3,)
     result = client.simulate_put(MEMORIES, headers=headers(), json={"items": [ITEM]})
-    assert result.status_code == 409 and result.json == {"error": "dimension_mismatch"}
+    assert result.status_code == 409 and result.json["error"]["code"] == "dimension_mismatch"
     cursor.executemany.assert_not_awaited()
     for items in ([ITEM], []):
         result = client.simulate_put(
@@ -148,7 +148,7 @@ def test_search_returns_only_ids_and_cosine_similarity(api):
     assert params[-2:] == ("bob", 2)
     rows.fetchall.return_value = [("one", None, True)]
     mismatch = client.simulate_post(SEARCH, headers=headers("bob"), json={"vector": [1]})
-    assert mismatch.status_code == 409 and mismatch.json == {"error": "dimension_mismatch"}
+    assert mismatch.status_code == 409 and mismatch.json["error"]["code"] == "dimension_mismatch"
 
 
 def test_same_dimension_stale_memory_rejects_partial_update_and_search(api):
@@ -156,11 +156,11 @@ def test_same_dimension_stale_memory_rejects_partial_update_and_search(api):
     # Only mismatching rows are returned by the owner-scoped compatibility check.
     conn.execute.return_value.fetchone.return_value = (2,)
     result = client.simulate_put(MEMORIES, headers=headers(), json={"items": [ITEM]})
-    assert result.status_code == 409 and result.json["error"] == "embedding_space_mismatch"
+    assert result.status_code == 409 and result.json["error"]["code"] == "embedding_space_mismatch"
     cursor.executemany.assert_not_awaited()
     conn.execute.return_value.fetchall.return_value = [("one", None, False)]
     result = client.simulate_post(SEARCH, headers=headers(), json={"vector": [1, 0]})
-    assert result.status_code == 409 and "reindex" in result.json["detail"].lower()
+    assert result.status_code == 409 and "reindex" in result.json["error"]["message"].lower()
     assert "embedding_space" in conn.execute.await_args.args[0]
     result = client.simulate_put(
         MEMORIES, headers=headers("alice"), json={"items": [ITEM], "replace_all": True}

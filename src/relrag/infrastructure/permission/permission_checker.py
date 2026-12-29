@@ -35,6 +35,11 @@ class RelRAGPermissionChecker:
         """
         async with self._uow_factory() as uow:
             classification = await uow.collections.get_search_classification(requested_collection_id)
+            if user_id == "anonymous":
+                if classification not in ("public", "confidential"):
+                    return []
+                grants = await uow.permissions.list_readable_collections(user_id)
+                return [requested_collection_id] if any(cid == requested_collection_id for cid, _ in grants) else []
             if classification == "public":
                 return [requested_collection_id]
             if classification != "confidential":

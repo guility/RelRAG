@@ -245,7 +245,7 @@ class S3FileResource:
         if not replace:
             resp.media["operation"] = operation
 
-    async def on_get(
+    async def on_get_catalog(
         self,
         req: falcon.asgi.Request,
         resp: falcon.asgi.Response,

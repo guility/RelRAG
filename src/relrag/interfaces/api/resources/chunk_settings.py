@@ -3,12 +3,11 @@
 from uuid import UUID
 
 import falcon.asgi
-from psycopg import AsyncConnection
-from psycopg.types.json import Jsonb
-from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.ports import PermissionChecker
+from relrag.application.ports.private_storage import ProfileStore
 from relrag.application.use_cases.document.file_chunks import GROUPS, MODES, FileProfile
+from relrag.domain.exceptions import NotFound
 from relrag.interfaces.api.resources.s3_files import _is_openwebui_actor
 
 
@@ -32,34 +31,9 @@ def _parse(extension: str, body: object) -> dict[str, object] | None:
     return body
 
 
-async def _save(
-    conn: AsyncConnection, collection: UUID, knowledge: str, extension: str, profile: object
-) -> None:
-    value = _parse(extension, profile)
-    # Publication holds FOR SHARE on this collection. Changing the policy cannot
-    # slip between its final profile check and writing the corresponding receipt.
-    row = await conn.execute(
-        "SELECT id FROM collection WHERE id=%s AND deleted_at IS NULL FOR UPDATE", (collection,)
-    )
-    if not await row.fetchone():
-        raise falcon.HTTPNotFound()
-    if value is None:
-        await conn.execute(
-            "DELETE FROM s3_file_profile WHERE collection_id=%s AND knowledge_id=%s AND file_type=%s",
-            (collection, knowledge, extension),
-        )
-        return
-    await conn.execute(
-        """INSERT INTO s3_file_profile (collection_id,knowledge_id,file_type,profile)
-           VALUES (%s,%s,%s,%s) ON CONFLICT (collection_id,knowledge_id,file_type) DO UPDATE
-           SET profile=excluded.profile""",
-        (collection, knowledge, extension, Jsonb(value)),
-    )
-
-
 class ChunkSettingsResource:
-    def __init__(self, pool: AsyncConnectionPool, permissions: PermissionChecker) -> None:
-        self.pool = pool
+    def __init__(self, store: ProfileStore, permissions: PermissionChecker) -> None:
+        self.store = store
         self.permissions = permissions
 
     async def on_post(
@@ -80,17 +54,16 @@ class ChunkSettingsResource:
         body = await req.get_media()
         if not isinstance(body, dict) or (body and set(body) != {"profile", "file_type"}):
             raise falcon.HTTPBadRequest()
-        async with self.pool.connection() as conn:
-            if "profile" in body:
-                if not isinstance(body["file_type"], str):
-                    raise falcon.HTTPBadRequest()
-                await _save(conn, collection, knowledge_id, body["file_type"], body["profile"])
-            cur = await conn.execute(
-                "SELECT file_type,profile FROM s3_file_profile "
-                "WHERE collection_id=%s AND knowledge_id=%s",
-                (collection, knowledge_id),
-            )
-            profiles: dict[str, object] = dict(await cur.fetchall())
+        change = None
+        if "profile" in body:
+            ext = body["file_type"]
+            if not isinstance(ext, str):
+                raise falcon.HTTPBadRequest()
+            change = (ext, _parse(ext, body["profile"]))
+        try:
+            profiles = await self.store.profiles(collection, knowledge_id, change)
+        except NotFound as exc:
+            raise falcon.HTTPNotFound() from exc
         resp.media = {
             "knowledge_id": knowledge_id,
             "collection_id": str(collection),

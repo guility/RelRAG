@@ -540,6 +540,11 @@ def test_tiff_separate_frames_and_file_local_cache(gateway):
     for _ in range(2):
         result = parse_file(buf.getvalue(), "chart.tiff")
         assert [s.location["frame"] for s in result.source_segments] == [1, 2]
+        from pypdf import PdfReader
+
+        pages = PdfReader(io.BytesIO(result.preview)).pages
+        assert len(pages) == 2
+        assert pages[1].images[0].image.getpixel((0, 0))[0] > 240
     assert len(gateway) == 4 and gateway[0] != gateway[1]
 
 
@@ -567,6 +572,7 @@ def test_legacy_office_embedded_image(gateway, png, ext, tmp_path):
         book.save(source)
     legacy = _libreoffice_convert(source, ext, tmp_path / "legacy")
     result = parse_file(legacy.read_bytes(), legacy.name)
+    assert result.preview and result.preview.startswith(b"PK")
     assert "План продаж" in result.text
     assert result.properties["source_file_type"][0] == ext
 

@@ -4,6 +4,7 @@ from uuid import UUID
 
 import falcon.asgi
 
+from relrag.application.ports import PermissionChecker, UnitOfWorkFactory
 from relrag.domain.value_objects import PermissionAction
 
 # Human-readable labels for property keys (filter UI).
@@ -22,7 +23,7 @@ PROPERTY_KEY_LABELS: dict[str, str] = {
 class PropertySchemaResource:
     """GET /v1/collections/{collection_id}/property-schema."""
 
-    def __init__(self, unit_of_work_factory: type, permission_checker) -> None:
+    def __init__(self, unit_of_work_factory: UnitOfWorkFactory, permission_checker: PermissionChecker) -> None:
         self._uow_factory = unit_of_work_factory
         self._permission_checker = permission_checker
 

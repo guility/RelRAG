@@ -68,6 +68,8 @@ async def test_mixed_scope_stops_before_lexical_fallback(monkeypatch, mode, dime
         rows = []
         if "SELECT col.id, col.text_search_config" in sql:
             rows = [(collection, "simple", dimensions)]
+        elif "AS small_scope" in sql:
+            return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
         elif "embedding_space" in sql:
             rows = [(None,) * 7]
         return SimpleNamespace(fetchall=AsyncMock(return_value=rows))
@@ -159,5 +161,9 @@ def test_mismatch_is_actionable_http_conflict(monkeypatch, resource):
         f"/v1/{resource}/{uuid4()}/search", json={"query": "test"}
     )
     assert response.status_code == 409
-    assert response.json["error"] == "embedding_space_mismatch"
-    assert "reindex" in response.json["detail"].lower()
+    if resource == "vector_stores":
+        assert response.json["error"] == "embedding_space_mismatch"
+        assert "reindex" in response.json["detail"].lower()
+    else:
+        assert response.json["error"]["code"] == "embedding_space_mismatch"
+        assert "reindex" in response.json["error"]["message"].lower()

@@ -36,6 +36,8 @@ async def test_search_pairs_filename_with_the_reference_in_the_selected_knowledg
         rows = []
         if "SELECT col.id" in sql:
             rows = [(collection, "simple", 2048)]
+        elif "AS small_scope" in sql:
+            return SimpleNamespace(fetchone=AsyncMock(return_value=(False,)))
         elif "WITH vector_candidates" in sql:
             rows = [(uuid4(), uuid4(), document, "text", 0.9, props, {"page": 2})]
         elif "SELECT DISTINCT ON (document_id)" in sql:
@@ -97,6 +99,8 @@ async def test_file_binding_is_scoped_before_ranking_and_at_citation(mode, remov
         rows = []
         if "SELECT col.id" in sql:
             rows = [(collection, "simple", 1024)]
+        elif "AS small_scope" in sql:
+            return SimpleNamespace(fetchone=AsyncMock(return_value=(True,)))
         elif "FROM chunk c" in sql:
             channel = (
                 "vector"

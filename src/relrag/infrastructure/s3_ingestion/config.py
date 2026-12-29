@@ -2,6 +2,8 @@
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -37,6 +39,17 @@ def load_domain_configs() -> list[S3DomainConfig]:
         missing = [key for key, value in required.items() if not value]
         if missing:
             raise ValueError(f"Missing {name} S3 ingestion settings: {', '.join(missing)}")
+        buckets = {required["ingress_bucket"], required["blob_bucket"]}
+        collection_id = str(UUID(required["collection_id"]))
+        secret = required["dedup_secret"].encode("utf-8")
+        if len(buckets) != 2 or len(secret) < 32:
+            raise ValueError("Each domain requires separate buckets and a 32-byte deduplication secret")
+        for other in configs:
+            same_host = urlsplit(endpoint).hostname == urlsplit(other.endpoint_url).hostname
+            if same_host and buckets.intersection((other.ingress_bucket, other.blob_bucket)):
+                raise ValueError("S3 domains cannot share buckets on one host")
+            if collection_id == other.collection_id or secret == other.dedup_secret:
+                raise ValueError("S3 domains require independent collections and deduplication secrets")
         configs.append(
             S3DomainConfig(
                 name=name,
@@ -45,8 +58,8 @@ def load_domain_configs() -> list[S3DomainConfig]:
                 secret_key=required["secret_key"],
                 ingress_bucket=required["ingress_bucket"],
                 blob_bucket=required["blob_bucket"],
-                collection_id=required["collection_id"],
-                dedup_secret=required["dedup_secret"].encode("utf-8"),
+                collection_id=collection_id,
+                dedup_secret=secret,
                 kafka_topic=required["kafka_topic"],
             )
         )

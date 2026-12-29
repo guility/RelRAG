@@ -53,6 +53,7 @@ def prepared(monkeypatch):
         setattr(repos, name.lower(), repo)
         monkeypatch.setattr(postgres, f"Postgres{name}Repository", lambda _, repo=repo: repo)
     repos.document.get_by_source_hash.return_value = doc
+    repos.document.get_by_id.return_value = doc
     repos.chunk.delete_by_pack_id.return_value = []
     repos.pack.list.return_value = ([pack], None)
     repos.configuration.get_by_collection_id.return_value = Configuration(
@@ -140,3 +141,22 @@ async def test_job_completion_and_index_are_atomic(prepared, owned):
     assert "UPDATE s3_reindex_job SET status=200" in sql and "status IS NULL" in sql
     assert "claimed_at=%s" in sql and "lease_until > clock_timestamp()" in sql
     assert args[:2] == claim and source.file_id in args and source.knowledge_id in args
+
+
+async def test_reindex_pins_restored_identity_even_with_same_bytes(prepared):
+    repo = prepared.repo.document
+    restored = repo.get_by_source_hash.return_value
+    repo.get_by_id.return_value = restored
+    repo.get_by_source_hash.return_value = replace(restored, id=uuid4())
+    assert (await prepared.rebuild()).id == restored.id
+    repo.get_by_source_hash.assert_not_awaited()
+    assert [call.args for call in repo.get_by_id.await_args_list] == [(restored.id,)] * 2
+
+
+async def test_reindex_rejects_changed_hash_at_publication(prepared):
+    repo = prepared.repo.document
+    original = repo.get_by_source_hash.return_value
+    repo.get_by_id.side_effect = [original, replace(original, source_hash=b"z" * 32)]
+    with pytest.raises(SourceConflict):
+        await prepared.rebuild()
+    prepared.repo.chunk.create_batch.assert_not_called()
