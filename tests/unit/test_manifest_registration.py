@@ -116,7 +116,7 @@ async def test_scan_advances_past_bad_uploads_without_blocking_next_file(upload,
     assert await registration.scan(worker, 11) == 0
 
 
-@pytest.mark.parametrize("fault", ["metadata", "schema", "wrong-key", "bad-hex"])
+@pytest.mark.parametrize("fault", ["metadata", "schema", "wrong-key", "wrong-id", "bad-hex"])
 async def test_invalid_manifest_is_not_registered(upload, fault):
     worker, manifest, key = upload
     response = worker.s3.get_object()
@@ -128,6 +128,8 @@ async def test_invalid_manifest_is_not_registered(upload, fault):
         manifest["version"] = 2
     elif fault == "wrong-key":
         manifest["external_ref_id"] = str(uuid4())
+    elif fault == "wrong-id":
+        manifest["metadata"]["OpenWebUI-File-Id"] = str(uuid4())
     else:
         manifest["sha256"] = "not-hex"
     await registration.register(worker, key, "version", "pending")
