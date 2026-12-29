@@ -21,7 +21,9 @@ _LIMIT = 64 * 1024
 _PREFIX = "__relrag_refs/openwebui/"
 
 
-def _manifest(worker: "S3IngestionWorker", key: str, version: str) -> dict[str, Any] | None:
+def _current_manifest(
+    worker: "S3IngestionWorker", key: str, version: str
+) -> tuple[dict[str, Any], str] | None:
     # Use only the current immutable manifest. An old version, a deletion marker
     # or a forged reference must not create a new owner or membership.
     obj = worker.s3.get_object(Bucket=worker.domain.ingress_bucket, Key=key)
@@ -39,19 +41,31 @@ def _manifest(worker: "S3IngestionWorker", key: str, version: str) -> dict[str, 
     data = json.loads(body)
     if not isinstance(data, dict) or data.get("version") != 1:
         return None
+    return data, actual
+
+
+def _matches_upload(key: str, data: dict[str, Any]) -> bool:
     ref, meta = data.get("external_ref_id"), data.get("metadata")
     if not isinstance(ref, str) or key != f"{_PREFIX}{ref}.json" or str(UUID(ref)) != ref:
-        return None
+        return False
     if not isinstance(meta, dict) or meta.get("OpenWebUI-File-Id") != ref:
+        return False
+    if "OpenWebUI-Knowledge-Ids" in meta:
+        return False
+    required = (
+        meta.get("OpenWebUI-User-Id"),
+        meta.get("OpenWebUI-Knowledge-Id"),
+        data.get("filename"),
+    )
+    return all(isinstance(value, str) and value.strip() for value in required)
+
+
+def _manifest(worker: "S3IngestionWorker", key: str, version: str) -> dict[str, Any] | None:
+    current = _current_manifest(worker, key, version)
+    if current is None:
         return None
-    if "OpenWebUI-Knowledge-Ids" in meta or not all(
-        isinstance(value, str) and value.strip()
-        for value in (
-            meta.get("OpenWebUI-User-Id"),
-            meta.get("OpenWebUI-Knowledge-Id"),
-            data.get("filename"),
-        )
-    ):
+    data, actual = current
+    if not _matches_upload(key, data):
         return None
     if not re.fullmatch("[a-f0-9]{64}", str(data.get("sha256"))):
         return None
