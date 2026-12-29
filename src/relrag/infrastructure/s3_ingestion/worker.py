@@ -34,6 +34,7 @@ from relrag.infrastructure.s3_ingestion.config import S3DomainConfig
 from relrag.infrastructure.s3_ingestion.extraction import lock_blob, restore, stage
 from relrag.infrastructure.s3_ingestion.knowledge_trash import expire_files
 from relrag.infrastructure.s3_ingestion.polling import poll_interval, poll_versions
+from relrag.infrastructure.s3_ingestion.registration import register_manifests
 from relrag.infrastructure.s3_ingestion.reindex import process_refresh
 from relrag.infrastructure.s3_ingestion.reindex_lease import ACTIVE_EVENT, EventClaim, while_claimed
 from relrag.infrastructure.s3_ingestion.write_buffer import (
@@ -128,6 +129,7 @@ class S3IngestionWorker:
                 tasks.create_task(self._bulk_loop())
                 tasks.create_task(build_indexes(self.pool))
             tasks.create_task(self._refresh_loop())
+            tasks.create_task(register_manifests(self))
             tasks.create_task(self._consume_events())
 
     async def _bulk_loop(self) -> None:
