@@ -187,6 +187,7 @@ def test_native_filter_preserves_all_constraints(search, path, scope):
     client, execute = search
     filters = {
         "knowledge_id": scope,
+        "external_ref_id": {"eq": "file-2"},
         "active": True,
         "year": {"gte": 2020, "lte": 2025},
         "type": "trial",
@@ -215,6 +216,9 @@ def test_native_filter_preserves_all_constraints(search, path, scope):
         {"knowledge_id": {"one_of": []}},
         {"knowledge_id": {"eq": "kb", "one_of": ["other"]}},
         {"knowledge_id": {"gte": "kb"}},
+        {"knowledge_id": "kb", "external_ref_id": {"lte": "file"}},
+        {"knowledge_id": "kb", "external_ref_id": {"eq": " "}},
+        {"knowledge_id": "kb", "external_ref_id": {"one_of": ["ok", False]}},
         {"status": {"unknown": "not-for-errors"}},
     ],
 )

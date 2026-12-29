@@ -1,4 +1,4 @@
-"""OCR standalone images using the same RapidOCR path as Open WebUI's PDF image extraction."""
+"""Describe standalone images with LiteLLM or use local RapidOCR when disabled."""
 
 import io
 import threading
@@ -11,9 +11,14 @@ from relrag.application.index_timing import measure
 from relrag.domain.value_objects import PropertyType
 from relrag.infrastructure.document_parsers.base import ParseResult, join_source_parts
 from relrag.infrastructure.document_parsers.metadata_keys import normalize_value_for_storage
+from relrag.infrastructure.document_parsers.vision import RASTER_FORMATS, ImageReader
 
 _OCR_LOCK = threading.Lock()
 _OCR_ENGINE: Any | None = None
+
+
+class NoImageTextError(ValueError):
+    """The image decoded successfully but contains no recognized text."""
 
 
 def _get_ocr_engine() -> Any:
@@ -31,11 +36,39 @@ def _get_ocr_engine() -> Any:
     return _OCR_ENGINE
 
 
-def parse_image(data: bytes, filename: str | None = None) -> ParseResult:
-    """Run RapidOCR on an RGB image and return recognized text for indexing."""
+def parse_image(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
+    """Retain the OCR path when vision is disabled."""
+    properties: dict[str, tuple[str, PropertyType]] = {}
+    if filename:
+        suffix = Path(filename).suffix.lstrip(".").lower()
+        properties["source_file_name"] = (
+            normalize_value_for_storage(Path(filename).name),
+            PropertyType.STRING,
+        )
+        if suffix:
+            properties["source_file_type"] = (suffix, PropertyType.STRING)
+
     try:
-        image = Image.open(io.BytesIO(data)).convert("RGB")
-    except (UnidentifiedImageError, OSError) as exc:
+        with Image.open(io.BytesIO(data), formats=RASTER_FORMATS) as source:
+            if images:
+                frames = getattr(source, "n_frames", 1)
+                if frames > images.remaining_images:
+                    raise ValueError("Image exceeds the frame limit")
+                parts: list[tuple[str, dict[str, object]]] = [
+                    (images.describe(data, frame),
+                     {"version": 1, "type": "image_region", "frame": frame + 1})
+                    for frame in range(frames)
+                ]
+                text, segments = join_source_parts(parts, separator="\n")
+                described = ParseResult(text, properties, segments)
+                if source.format == "TIFF":
+                    source.seek(0)
+                    preview = io.BytesIO()
+                    source.convert("RGB").save(preview, format="PNG")
+                    described.preview = preview.getvalue()
+                return described
+            image = source.convert("RGB")
+    except (UnidentifiedImageError, OSError, EOFError, Image.DecompressionBombError) as exc:
         raise ValueError("Invalid or corrupted image file") from exc
 
     try:
@@ -50,17 +83,8 @@ def parse_image(data: bytes, filename: str | None = None) -> ParseResult:
     recognized = getattr(result, "txts", None) or []
     text = "\n".join(item.strip() for item in recognized if isinstance(item, str) and item.strip())
     if not text:
-        raise ValueError("Image OCR found no searchable text")
+        raise NoImageTextError("Image OCR found no searchable text")
 
-    properties: dict[str, tuple[str, PropertyType]] = {}
-    if filename:
-        suffix = Path(filename).suffix.lstrip(".").lower()
-        properties["source_file_name"] = (
-            normalize_value_for_storage(Path(filename).name),
-            PropertyType.STRING,
-        )
-        if suffix:
-            properties["source_file_type"] = (suffix, PropertyType.STRING)
     boxes = getattr(result, "boxes", None)
     parts = []
     for i, word in enumerate(recognized):

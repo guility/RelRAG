@@ -28,7 +28,8 @@ class GetDocumentUseCase:
             raise PermissionDenied("User does not have read access to collection")
 
         async with self._uow_factory() as uow:
-            document = await uow.documents.get_by_id(document_id)
+            # Managed uploads are readable only through an authorized file reference.
+            document = await uow.documents.get_by_id(document_id, public_collection=collection_id)
             if not document or document.deleted_at:
                 raise NotFound("Document", str(document_id))
 

@@ -7,7 +7,7 @@ from typing import Any
 from uuid import UUID
 
 from pgvector import Vector
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 
 from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
 from relrag.application.search_timing import SearchTiming
@@ -18,6 +18,10 @@ from relrag.application.use_cases.embedding_validation import (
 from relrag.config import get_settings
 from relrag.domain.entities import Chunk
 from relrag.domain.exceptions import EmbeddingSpaceMismatch
+from relrag.infrastructure.persistence.postgres.managed_files import (
+    MANAGED_FILE,
+    unmanaged_document,
+)
 
 
 def _knowledge_terms(query: str) -> tuple[list[str], list[str]]:
@@ -35,6 +39,29 @@ def _knowledge_terms(query: str) -> tuple[list[str], list[str]]:
     return phrases, phrases + list(codes)[:6]
 
 
+def _scope_ids(spec: object) -> list[str]:
+    if isinstance(spec, dict) and spec.keys() == {"one_of"}:
+        values = spec["one_of"]
+    elif isinstance(spec, dict) and spec.keys() == {"eq"}:
+        values = [spec["eq"]]
+    else:
+        values = [spec]
+    if not isinstance(values, list) or not values or not all(
+        isinstance(value, str) and value.strip() for value in values
+    ):
+        raise ValueError("Expected non-empty knowledge or file IDs")
+    return values
+
+
+def _file_scope(filters: dict[str, object]) -> tuple[list[str], list[str]]:
+    # Without a KB, external_ref_id remains an ordinary document property.
+    if "knowledge_id" not in filters:
+        return [], []
+    knowledge = _scope_ids(filters["knowledge_id"])
+    refs = _scope_ids(filters["external_ref_id"]) if "external_ref_id" in filters else []
+    return knowledge, refs
+
+
 def _build_property_filter_conditions(
     property_filters: dict[str, object],
     collection_ids: list[UUID] | None = None,
@@ -42,36 +69,52 @@ def _build_property_filter_conditions(
     """Build SQL AND conditions and params for property filters."""
     conditions: list[str] = []
     params: list[object] = []
-    for i, (key, spec) in enumerate(property_filters.items()):
+    # Each EXISTS has its own alias scope. Keys and values stay bound parameters.
+    property_exists = sql.SQL(
+        "EXISTS (SELECT 1 FROM property pr WHERE pr.document_id = p.document_id "
+        "AND pr.key = %s AND {})"
+    )
+    knowledge_ids, refs = _file_scope(property_filters)
+    if knowledge_ids:
+        # A document may back several uploads. The membership and reference must
+        # be true of ONE active logical_file, before any channel applies LIMIT.
+        restrict_upload = sql.SQL(
+            "AND lf.external_ref_id = ANY(%s) "
+            "AND EXISTS (SELECT 1 FROM pack_collection link "
+            "WHERE link.pack_id = p.id AND link.collection_id = lf.collection_id)"
+        )
+        active_file = sql.SQL(
+            "EXISTS (SELECT 1 FROM logical_file lf "
+            "WHERE lf.document_id = p.document_id "
+            "AND lf.collection_id = ANY(%s) AND lf.state = 'ready' "
+            "AND lf.deleted_at IS NULL "
+            "AND NOT EXISTS (SELECT 1 FROM s3_external_file_tombstone t "
+            "WHERE t.external_ref_id = lf.external_ref_id AND t.domain = lf.domain "
+            "AND t.collection_id = lf.collection_id) "
+            # A bare JSON disjunction underestimates large KBs. With (pack_id, position)
+            # available it can turn both GIN and ANN lookups into per-pack scans.
+            # Missing membership stays false, including when only one field exists.
+            "AND COALESCE((lf.metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
+            "OR lf.metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)), false) {})"
+        )
+        conditions.append(active_file.format(restrict_upload if refs else sql.SQL("")).as_string())
+        params.extend([collection_ids, knowledge_ids, knowledge_ids])
+        if refs:
+            params.append(refs)
+    for key, spec in property_filters.items():
+        if knowledge_ids and key in ("knowledge_id", "external_ref_id"):
+            continue
         if spec is None:
             continue
         if isinstance(spec, (bool, int, float, str)):
             spec = {"eq": spec}
         if not isinstance(spec, dict):
             continue
-        if key == "knowledge_id":
-            values = spec.get("one_of")
-            if "eq" in spec:
-                values = [spec["eq"]]
-            if isinstance(values, list) and values and collection_ids:
-                knowledge_ids = [str(value) for value in values]
-                conditions.append(
-                    "EXISTS (SELECT 1 FROM logical_file lf "
-                    "WHERE lf.document_id = p.document_id "
-                    "AND lf.collection_id = ANY(%s) AND lf.state = 'ready' "
-                    "AND (lf.metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
-                    "OR lf.metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)))"
-                )
-                params.extend([collection_ids, knowledge_ids, knowledge_ids])
-            continue
-        alias = f"pr{i}"
         if "one_of" in spec:
             vals = spec["one_of"]
             if isinstance(vals, list) and vals:
                 conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} "
-                    f"WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s AND {alias}.value = ANY(%s))"
+                    property_exists.format(sql.SQL("pr.value = ANY(%s)")).as_string()
                 )
                 params.extend([key, vals])
         elif "gte" in spec or "lte" in spec:
@@ -81,30 +124,24 @@ def _build_property_filter_conditions(
                     float(gte)
                 if lte is not None:
                     float(lte)
-                cast = "::numeric"
+                column = sql.SQL("pr.value::numeric")
             except (TypeError, ValueError):
-                cast = "::date"
-            if gte is not None and lte is not None:
-                conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s AND {alias}.value{cast} >= %s "
-                    f"AND {alias}.value{cast} <= %s)"
-                )
-                params.extend([key, gte, lte])
-            elif gte is not None or lte is not None:
-                comparator, value = (">=", gte) if gte is not None else ("<=", lte)
-                conditions.append(
-                    f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
-                    f"AND {alias}.key = %s AND {alias}.value{cast} {comparator} %s)"
-                )
-                params.extend([key, value])
+                column = sql.SQL("pr.value::date")
+            if gte is None and lte is None:
+                continue
+            bounds = []
+            params.append(key)
+            if gte is not None:
+                bounds.append(sql.SQL("{} >= %s").format(column))
+                params.append(gte)
+            if lte is not None:
+                bounds.append(sql.SQL("{} <= %s").format(column))
+                params.append(lte)
+            conditions.append(property_exists.format(sql.SQL(" AND ").join(bounds)).as_string())
         elif "eq" in spec:
             value = spec["eq"]
             str_value = "true" if value is True else "false" if value is False else str(value)
-            conditions.append(
-                f"EXISTS (SELECT 1 FROM property {alias} WHERE {alias}.document_id = p.document_id "
-                f"AND {alias}.key = %s AND {alias}.value = %s)"
-            )
+            conditions.append(property_exists.format(sql.SQL("pr.value = %s")).as_string())
             params.extend([key, str_value])
     return conditions, params
 
@@ -199,6 +236,7 @@ class PostgresChunkRepository:
         collection_ids: list[UUID] | None = None,
         ef_search: int | None = None,
         timing: SearchTiming | None = None,
+        allow_managed: bool = False,
     ) -> list[dict[str, Any]]:
         """Fuse independent candidate lists for one or more authorized Search Indexes.
 
@@ -217,12 +255,24 @@ class PostgresChunkRepository:
         scope_ids = list(dict.fromkeys(collection_ids or ([collection_id] if collection_id else [])))
         if not scope_ids:
             return []
-        where_extra = ""
+        knowledge_ids, refs = _file_scope(property_filters or {})
+        where_extra: sql.Composable = sql.SQL("")
         filter_params: list[object] = []
         if property_filters:
             conditions, filter_params = _build_property_filter_conditions(property_filters, scope_ids)
             if conditions:
-                where_extra = " AND " + " AND ".join(conditions)
+                where_extra = sql.SQL(" AND ") + sql.SQL(" AND ").join(map(sql.SQL, conditions))
+
+        if not (allow_managed and knowledge_ids):
+            # Filter before applying any channel's LIMIT, including the HNSW scan.
+            # Properties of the first upload cannot authorize or identify a shared alias.
+            alias = not any(
+                key in {"knowledge_id", "external_ref_id", "source_file_name"} or key.startswith("s3_")
+                for key in (property_filters or {})
+            )
+            where_extra += sql.SQL(" AND ") + sql.SQL(unmanaged_document(pack=True, allow_alias=alias))
+            if alias:
+                filter_params.append(scope_ids)
 
         if timing:
             timing.start("config")
@@ -265,22 +315,28 @@ class PostgresChunkRepository:
 
         channel_rows: dict[str, list[tuple[Any, ...]]] = defaultdict(list)
         channel_groups_by_chunk: dict[UUID, dict[str, str]] = defaultdict(dict)
-        from_sql = """
+        from_sql = sql.SQL("""
             FROM chunk c
             JOIN pack p ON p.id = c.pack_id
             JOIN document d ON d.id = p.document_id
-        """
-        base_where = """WHERE p.deleted_at IS NULL AND d.deleted_at IS NULL
+        """)
+        base_where = sql.SQL("""WHERE p.deleted_at IS NULL AND d.deleted_at IS NULL
             AND EXISTS (
                 SELECT 1 FROM pack_collection pc
                 WHERE pc.pack_id = p.id AND pc.collection_id = ANY(%s)
-            )"""
-        doc_props_sql = """
+            )""")
+        doc_props_sql = sql.SQL("""
             LEFT JOIN LATERAL (
                 SELECT json_object_agg(key, value) AS doc_props
                 FROM property WHERE document_id = p.document_id
             ) props ON true
-        """
+        """)
+        search_parts = {
+            "from_sql": from_sql,
+            "base_where": base_where,
+            "doc_props_sql": doc_props_sql,
+            "where_extra": where_extra,
+        }
 
         applied_ef_search = None
         if retrieval_mode in {"hybrid", "vector"} and query_embedding:
@@ -291,7 +347,7 @@ class PostgresChunkRepository:
             # this table, so keep scanning until the scoped candidate pool fills.
             await self._conn.execute("SET LOCAL hnsw.iterative_scan = 'strict_order'")
             embedding_dimensions = next(iter(config_dimensions))
-            use_halfvec = embedding_dimensions in HALFVEC_HNSW_DIMENSIONS
+            use_halfvec = not refs and embedding_dimensions in HALFVEC_HNSW_DIMENSIONS
             ann_candidate_limit = min(candidate_limit * 4, 1000) if use_halfvec else candidate_limit
             if ef_search is None:
                 # Automatic breadth preserves a wider DBA setting.
@@ -315,7 +371,7 @@ class PostgresChunkRepository:
             # snapshot. A single NULL row means an incompatible pack. A valid
             # empty search returns zero rows. Do not fall back to lexical ranks.
             profile = get_settings()
-            check_sql = f"""
+            check_sql = sql.SQL("""
                 WITH compatible AS MATERIALIZED (
                     SELECT NOT EXISTS (
                         SELECT 1 FROM pack p
@@ -331,19 +387,35 @@ class PostgresChunkRepository:
                     ) AS ok
                 )
                 SELECT hits.* FROM compatible guard LEFT JOIN LATERAL (
-            """
+            """).format(where_extra=where_extra)
             check_params = [
                 scope_ids, profile.embedding_space, profile.accept_legacy_embeddings,
                 profile.embedding_model, *filter_params,
             ]
-            check_end = ") hits ON true WHERE NOT guard.ok OR hits.id IS NOT NULL"
+            vector_parts = {
+                **search_parts,
+                "check_sql": check_sql,
+                "check_end": sql.SQL(") hits ON true WHERE NOT guard.ok OR hits.id IS NOT NULL"),
+                "embedding_dimensions": sql.Literal(embedding_dimensions),
+            }
+            if knowledge_ids and embedding_dimensions == 1024:
+                # Preserve ordered HNSW scans across inherited segments. A hash join
+                # on pack would drain every index before sorting. This inner limit
+                # is on the unique pack PK only; the candidate limit follows all ACLs.
+                vector_parts["from_sql"] = sql.SQL("""
+                    FROM chunk c
+                    JOIN LATERAL (
+                        SELECT id, document_id, deleted_at FROM pack WHERE id = c.pack_id LIMIT 1
+                    ) p ON true
+                    JOIN document d ON d.id = p.document_id
+                """)
             if use_halfvec:
                 # pgvector HNSW supports up to 2,000 dimensions for vector and
                 # 4,000 for halfvec. Use half precision only for ANN candidate
                 # generation, then rerank those candidates with stored float32
                 # vectors so the returned channel score keeps full precision.
                 cursor = await self._conn.execute(
-                    f"""
+                    sql.SQL("""
                     {check_sql}
                     WITH vector_candidates AS MATERIALIZED (
                         SELECT c.id, c.pack_id, p.document_id, c.content,
@@ -364,7 +436,7 @@ class PostgresChunkRepository:
                         <=> %s::vector({embedding_dimensions})
                     LIMIT %s
                     {check_end}
-                    """,
+                    """).format(**vector_parts).as_string(),
                     [
                         *check_params, scope_ids,
                         *filter_params,
@@ -376,8 +448,17 @@ class PostgresChunkRepository:
                     ],
                 )
             else:
+                # For a selected upload, score its chunks exactly. A bounded
+                # global HNSW traversal can exhaust its budget outside this file.
+                order: sql.Composable = sql.SQL("channel_score DESC, c.id")
+                order_params = []
+                if not refs:
+                    order = sql.SQL("c.embedding::vector({0}) <=> %s::vector({0})").format(
+                        sql.Literal(embedding_dimensions)
+                    )
+                    order_params.append(query_embedding)
                 cursor = await self._conn.execute(
-                    f"""
+                    sql.SQL("""
                     {check_sql}
                     SELECT c.id, c.pack_id, p.document_id, c.content,
                            (1 - (c.embedding::vector({embedding_dimensions}) <=> %s::vector({embedding_dimensions}))) AS channel_score,
@@ -385,11 +466,11 @@ class PostgresChunkRepository:
                     {from_sql}
                     {doc_props_sql}
                     {base_where} AND guard.ok AND vector_dims(c.embedding) = {embedding_dimensions}{where_extra}
-                    ORDER BY c.embedding::vector({embedding_dimensions}) <=> %s::vector({embedding_dimensions})
+                    ORDER BY {order}
                     LIMIT %s
                     {check_end}
-                    """,
-                    [*check_params, query_embedding, scope_ids, *filter_params, query_embedding, candidate_limit],
+                    """).format(**vector_parts, order=order).as_string(),
+                    [*check_params, query_embedding, scope_ids, *filter_params, *order_params, candidate_limit],
                 )
             channel_rows["vector"] = await cursor.fetchall()
             if channel_rows["vector"] and channel_rows["vector"][0][0] is None:
@@ -409,21 +490,23 @@ class PostgresChunkRepository:
             fts_rows_by_id: dict[UUID, tuple[Any, ...]] = {}
             for text_config, configured_ids in config_groups.items():
                 terms = identifiers or [query_text]
-                tsquery = " || ".join([f"plainto_tsquery('{text_config}', %s)"] * len(terms))
+                config = sql.Literal(text_config)
+                term = sql.SQL("plainto_tsquery({}, %s)").format(config)
+                tsquery = sql.SQL(" || ").join([term] * len(terms))
                 cursor = await self._conn.execute(
-                    f"""
+                    sql.SQL("""
                     SELECT c.id, c.pack_id, p.document_id, c.content,
-                           ts_rank_cd(to_tsvector('{text_config}', c.content),
+                           ts_rank_cd(to_tsvector({text_config}, c.content),
                                       ({tsquery})) AS channel_score,
                            props.doc_props, c.source_location
                     {from_sql}
                     {doc_props_sql}
-                    {base_where} AND to_tsvector('{text_config}', c.content)
+                    {base_where} AND to_tsvector({text_config}, c.content)
                         @@ ({tsquery})
                     {where_extra}
                     ORDER BY channel_score DESC
                     LIMIT %s
-                    """,
+                    """).format(**search_parts, text_config=config, tsquery=tsquery).as_string(),
                     [*terms, configured_ids, *terms, *filter_params, candidate_limit],
                 )
                 fts_rows = await cursor.fetchall()
@@ -454,20 +537,20 @@ class PostgresChunkRepository:
                 timing.start("trigram")
             if trigram_mode == "word_similarity":
                 threshold_setting = "pg_trgm.word_similarity_threshold"
-                score_expression = "word_similarity(%s, c.content)"
-                match_expression = "c.content %%> %s"
-                order_expression = "word_similarity(%s, c.content) DESC"
+                score_expression = sql.SQL("word_similarity(%s, c.content)")
+                match_expression = sql.SQL("c.content %%> %s")
+                order_expression = sql.SQL("word_similarity(%s, c.content) DESC")
             else:
                 threshold_setting = "pg_trgm.similarity_threshold"
-                score_expression = "similarity(c.content, %s)"
-                match_expression = "c.content %% %s"
-                order_expression = "c.content <-> %s"
+                score_expression = sql.SQL("similarity(c.content, %s)")
+                match_expression = sql.SQL("c.content %% %s")
+                order_expression = sql.SQL("c.content <-> %s")
             await self._conn.execute(
                 "SELECT set_config(%s, %s, true)",
                 (threshold_setting, str(trigram_threshold)),
             )
             cursor = await self._conn.execute(
-                f"""
+                sql.SQL("""
                 SELECT c.id, c.pack_id, p.document_id, c.content,
                        {score_expression} AS channel_score,
                        props.doc_props, c.source_location
@@ -477,7 +560,12 @@ class PostgresChunkRepository:
                 {where_extra}
                 ORDER BY {order_expression}
                 LIMIT %s
-                """,
+                """).format(
+                    **search_parts,
+                    score_expression=score_expression,
+                    match_expression=match_expression,
+                    order_expression=order_expression,
+                ).as_string(),
                 [query_text, scope_ids, query_text, *filter_params, query_text, candidate_limit],
             )
             channel_rows["trigram"] = await cursor.fetchall()
@@ -566,41 +654,32 @@ class PostgresChunkRepository:
         results = sorted(fused.values(), key=lambda item: item["score"], reverse=True)[:limit]
         if timing:
             timing.start("metadata")
-        knowledge_filter = (property_filters or {}).get("knowledge_id")
-        if isinstance(knowledge_filter, dict):
-            knowledge_ids = knowledge_filter.get("one_of")
-            if "eq" in knowledge_filter:
-                knowledge_ids = [knowledge_filter["eq"]]
-            if isinstance(knowledge_ids, list):
-                knowledge_ids = [str(value) for value in knowledge_ids]
-            else:
-                knowledge_ids = []
-        elif isinstance(knowledge_filter, str):
-            knowledge_ids = [knowledge_filter]
-        else:
-            knowledge_ids = []
-
         # Identical bytes can be uploaded under different names. Resolve the name and
         # reference together in the authorized scope, never from the first upload.
         document_ids = {
             result["document_id"]
             for result in results
-            if knowledge_ids or (result.get("doc_props") or {}).get("external_ref_id")
+            if knowledge_ids or {"external_ref_id", "s3_domain"} & (result.get("doc_props") or {}).keys()
         }
         if document_ids:
-            query = (
-                "SELECT DISTINCT ON (document_id) document_id, external_ref_id, display_name FROM logical_file "
-                "WHERE document_id = ANY(%s) AND collection_id = ANY(%s) AND state = 'ready' "
-            )
-            params: tuple[object, ...] = (list(document_ids), scope_ids)
-            if knowledge_ids:
-                query += (
-                    "AND (metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
-                    "OR metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)) "
-                )
-                params += (knowledge_ids, knowledge_ids)
             cursor = await self._conn.execute(
-                query + "ORDER BY document_id, updated_at DESC, id", params
+                sql.SQL("""
+                SELECT DISTINCT ON (document_id) document_id, external_ref_id, display_name
+                FROM logical_file lf
+                WHERE document_id = ANY(%s) AND collection_id = ANY(%s) AND state = 'ready'
+                  AND lf.deleted_at IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM s3_external_file_tombstone t
+                      WHERE t.external_ref_id = lf.external_ref_id AND t.domain = lf.domain
+                        AND t.collection_id = lf.collection_id)
+                  AND {visibility}
+                  AND (%s OR lf.external_ref_id = ANY(%s))
+                ORDER BY document_id, updated_at DESC, id
+                """).format(visibility=sql.SQL(
+                    "(metadata->'OpenWebUI-Knowledge-Ids' ?| %s OR metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s))"
+                    if knowledge_ids else f"NOT COALESCE(({MANAGED_FILE}), false)"
+                )).as_string(),
+                (list(document_ids), scope_ids, *([knowledge_ids, knowledge_ids] if knowledge_ids else []),
+                 not refs, refs),
             )
             source_refs = {doc: (ref, name) for doc, ref, name in await cursor.fetchall()}
             if knowledge_ids:
@@ -610,7 +689,8 @@ class PostgresChunkRepository:
                 if result["document_id"] in document_ids:
                     ref, name = source_refs.get(result["document_id"], (None, None))
                     result["doc_props"] = {
-                        **(result.get("doc_props") or {}),
+                        **{k: v for k, v in (result.get("doc_props") or {}).items()
+                           if k not in {"s3_bucket", "s3_key", "s3_version_id"}},
                         "external_ref_id": ref,
                         "source_file_name": name,
                     }

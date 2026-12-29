@@ -47,6 +47,13 @@ def map_chunk_locations(
     return locations
 
 
+def with_timecode(text: str, location: dict[str, object]) -> str:
+    time = location.get("timecode")
+    if time and not text.lstrip().startswith(str(time)):
+        return f"{time} {text}"
+    return text
+
+
 def anchored_chunks(
     content: str,
     segments: list[SourceSegment] | None,
@@ -69,7 +76,7 @@ def anchored_chunks(
             if loc["type"] == "spreadsheet_range":
                 # Give the model a way to distinguish the same identifier on several sheets.
                 part = f"{loc['sheet']}!{loc['range']}\n{part}"
-            chunks.append(part)
+            chunks.append(with_timecode(part, loc))
             locations.append(loc)
     if not chunks:
         raise ValueError("No searchable source segments")
@@ -90,6 +97,13 @@ def passages_in_window(
         text = chunk
         if location.get("type") == "spreadsheet_range":
             text = chunk.removeprefix(f"{location['sheet']}!{location['range']}\n")
+        # Continuation chunks repeat the time, but the source only contains it once.
+        if time := location.get("timecode"):
+            prefix = f"{time} "
+            body = text.removeprefix(prefix)
+            begin = content.find(body, last)
+            if begin >= 0 and not content.startswith(prefix, max(last, begin - len(prefix))):
+                text = body
         pos = content.find(text, last)
         if pos < 0:
             continue
@@ -97,5 +111,6 @@ def passages_in_window(
             return
         last = pos + 1  # Consecutive chunks within a long passage may overlap.
         if pos + len(text) > start:
+            excerpt = content[max(start, pos):min(end, pos + len(text))]
             yield {"chunk_id": str(chunk_id), "location": location, "start": pos,
-                   "end": pos + len(text), "content": content[max(start,pos):min(end,pos+len(text))]}
+                   "end": pos + len(text), "content": with_timecode(excerpt, location)}

@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 
 
@@ -81,7 +82,7 @@ class _MembershipRequest(_Request):
 def _logical_file(*, external_ref_id, source_object_deleted):
     return (
         uuid4(),
-        UUID("19f6144c-8113-46e6-9521-605e5c888769"),
+        UUID("c97613e4-5130-42fe-a956-19f24696d510"),
         uuid4(),
         "blobs/test-content-addressed-key",
         "public",
@@ -98,7 +99,7 @@ def _logical_file(*, external_ref_id, source_object_deleted):
 async def test_hard_delete_direct_s3_file_does_not_leave_a_tombstone():
     row = _logical_file(external_ref_id=None, source_object_deleted=True)
     pool = _Pool(row)
-    resource = S3FileResource(pool, _PermissionChecker())
+    resource = S3FileResource(pool, _PermissionChecker(), read_file)
     req = _Request({"mode": "hard", "collection_id": str(row[1])})
     resp = SimpleNamespace()
 
@@ -120,7 +121,7 @@ async def test_hard_delete_removes_document_published_after_permission_lookup():
     pool = _Pool(row)
     published = uuid4()
     pool.connection_obj.removed_document = published
-    resource = S3FileResource(pool, _PermissionChecker())
+    resource = S3FileResource(pool, _PermissionChecker(), read_file)
     request = _Request({"mode": "hard", "collection_id": str(row[1])})
 
     await resource.on_delete(request, SimpleNamespace(), str(row[0]))
@@ -135,7 +136,7 @@ async def test_hard_delete_removes_document_published_after_permission_lookup():
 async def test_hard_delete_pending_manifest_links_tombstone_to_source_outbox():
     row = _logical_file(external_ref_id="owui-file-123", source_object_deleted=False)
     pool = _Pool(row)
-    resource = S3FileResource(pool, _PermissionChecker())
+    resource = S3FileResource(pool, _PermissionChecker(), read_file)
     req = _Request({"mode": "hard", "collection_id": str(row[1])})
     resp = SimpleNamespace()
 
@@ -181,9 +182,9 @@ async def test_knowledge_membership_sync_adds_and_removes_current_knowledge_id()
         async def connection(self):
             yield self.connection_obj
 
-    collection_id = "19f6144c-8113-46e6-9521-605e5c888769"
+    collection_id = "c97613e4-5130-42fe-a956-19f24696d510"
     pool = MembershipPool()
-    resource = S3FileResource(pool, _PermissionChecker())
+    resource = S3FileResource(pool, _PermissionChecker(), read_file)
     req = _MembershipRequest(
         {"knowledge_id": "knowledge-id", "external_ref_ids": ["file-current"]}
     )

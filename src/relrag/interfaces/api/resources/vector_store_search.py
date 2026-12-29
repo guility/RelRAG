@@ -10,7 +10,9 @@ from relrag.application.use_cases.search.hybrid_search import (
     HybridSearchUseCase,
 )
 from relrag.domain.exceptions import PermissionDenied
+from relrag.interfaces.api.errors import forbidden
 from relrag.interfaces.api.resources.search import (
+    authorize_managed_search,
     parse_benchmark_embedding,
     parse_retrieval_options,
     parse_search_filters,
@@ -107,6 +109,7 @@ class VectorStoreSearchResource:
                     query=query,
                     limit=count,
                     filters=filters,
+                    allow_managed=authorize_managed_search(user, filters, requested_knowledge_id),
                     retrieval_mode=mode,
                     use_query_instruction=instruction,
                     ef_search=ef_search,
@@ -119,9 +122,7 @@ class VectorStoreSearchResource:
             resp.media = {"error": "Invalid or expired benchmark embedding"}
             return
         except PermissionDenied:
-            resp.status = falcon.HTTP_403
-            resp.media = {"error": "Permission denied"}
-            return
+            raise forbidden() from None
 
         resp.media = {
             "object": "vector_store.search_results.page",

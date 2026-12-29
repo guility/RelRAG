@@ -1,10 +1,13 @@
 """Registry: select parser by extension/MIME and return normalized ParseResult."""
 
+import hashlib
 import json
 import re
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 
+from relrag.config import get_settings
 from relrag.domain.value_objects import SourceSegment
 from relrag.infrastructure.document_parsers.base import ParseResult
 from relrag.infrastructure.document_parsers.docx_parser import parse_docx
@@ -13,21 +16,27 @@ from relrag.infrastructure.document_parsers.epub_parser import parse_epub
 from relrag.infrastructure.document_parsers.fb2_parser import parse_fb2
 from relrag.infrastructure.document_parsers.html_parser import parse_html
 from relrag.infrastructure.document_parsers.image_parser import parse_image
+from relrag.infrastructure.document_parsers.inline_images import image_timecode
 from relrag.infrastructure.document_parsers.office_parser import parse_doc, parse_xls
 from relrag.infrastructure.document_parsers.pdf_parser import parse_pdf
 from relrag.infrastructure.document_parsers.pptx_parser import parse_pptx
 from relrag.infrastructure.document_parsers.text_parser import (
     parse_csv,
+    parse_json,
     parse_md,
     parse_tsv,
     parse_txt,
 )
+from relrag.infrastructure.document_parsers.vision import ImageReader
 from relrag.infrastructure.document_parsers.xlsx_parser import parse_xlsx
+from relrag.infrastructure.document_parsers.zip_parser import parse_markdown_zip
 
 # extension (lower) -> parse function
 _PARSERS_BY_EXT: dict[str, Callable[..., ParseResult]] = {
     "txt": parse_txt,
     "md": parse_md,
+    "zip": parse_markdown_zip,
+    "json": parse_json,
     "csv": parse_csv,
     "tsv": parse_tsv,
     "docx": parse_docx,
@@ -55,6 +64,10 @@ _PARSERS_BY_EXT: dict[str, Callable[..., ParseResult]] = {
 _MIME_TO_EXT: dict[str, str] = {
     "text/plain": "txt",
     "text/markdown": "md",
+    "application/zip": "zip",
+    "application/x-zip-compressed": "zip",
+    "application/json": "json",
+    "text/json": "json",
     "text/csv": "csv",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
     "application/msword": "doc",
@@ -107,8 +120,14 @@ def parse_file(
     if not parser:
         ext = Path(filename).suffix if filename else content_type or "unknown"
         raise ValueError(f"No parser for file type: {ext}")
-    result = parser(data, filename)
-    if not result.source_segments and parser in {parse_txt, parse_md, parse_html, parse_eml, parse_fb2, parse_epub}:
+    settings = get_settings()
+    with ExitStack() as stack:
+        images = ImageReader(settings, stack) if settings.vision_model else None
+        result = parser(data, filename, images=images)
+        if images and images.captions:
+            # Descriptions can vary between retries or coincide for different screenshots.
+            result.image_source_hash = hashlib.sha256(data).digest()
+    if not result.source_segments and parser in {parse_txt, parse_md, parse_json, parse_html, parse_eml, parse_fb2, parse_epub}:
         # Match the rendered block ordinal, including duplicate lines in the same document.
         occurrences: dict[str, int] = {}
         for match in re.finditer(r"[^\r\n]+", result.text):
@@ -116,10 +135,13 @@ def parse_file(
             if not line:
                 continue
             occurrences[line] = occurrences.get(line, 0) + 1
+            timecode = image_timecode(line) if result.image_source_hash else None
             result.source_segments.append(SourceSegment(match.start(), match.end(), {
                 "version": 1, "type": "text_block", "block": len(result.source_segments) + 1,
                 "occurrence": occurrences[line], "quote": line[:180],
-            }))
+                **({"timecode": timecode} if timecode else {}),
+                **result.block_locations.get(len(result.source_segments) + 1, {}),
+            }, heading=result.heading_levels.get(len(result.source_segments))))
     if parser in {parse_eml, parse_fb2, parse_epub}:
         # Safe, ordered, readable rendition. The original object stays in S3.
         blocks = [result.text[s.start:s.end] for s in result.source_segments]

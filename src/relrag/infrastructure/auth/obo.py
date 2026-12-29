@@ -9,6 +9,8 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from relrag.application.dto.read_target import ReadTarget
+
 
 class InvalidOBOAssertion(ValueError):
     """Raised when a delegated identity assertion is missing or invalid."""
@@ -24,11 +26,31 @@ class ReindexTarget:
 
 
 @dataclass(frozen=True)
+class RemovalTarget:
+    """One managed upload after the adapter checked the last local membership."""
+
+    collection_id: str
+    knowledge_id: str
+    file_id: str
+    keep_blob: bool = False
+    action: str = "trash"
+
+
+@dataclass(frozen=True)
+class ChunkingTarget:
+    collection_id: str
+    knowledge_id: str
+
+
+@dataclass(frozen=True)
 class OBOIdentity:
     principal_id: str
     actor: str
     issuer: str
     reindex_target: ReindexTarget | None = None
+    chunking_target: ChunkingTarget | None = None
+    read_target: ReadTarget | None = None
+    removal_target: RemovalTarget | None = None
 
 
 def _b64url(data: bytes) -> str:
@@ -51,6 +73,9 @@ def issue_obo_assertion(
     audience: str = "relrag-search",
     ttl_seconds: int = 120,
     reindex_target: ReindexTarget | None = None,
+    chunking_target: ChunkingTarget | None = None,
+    read_target: ReadTarget | None = None,
+    removal_target: RemovalTarget | None = None,
 ) -> str:
     """Sign a short-lived assertion after the adapter has authenticated its caller."""
     if len(secret.encode("utf-8")) < 32:
@@ -70,6 +95,24 @@ def issue_obo_assertion(
         "exp": now + ttl_seconds,
         "jti": secrets.token_urlsafe(18),
     }
+    if removal_target:
+        if read_target or chunking_target or reindex_target:
+            raise ValueError("Only one maintenance scope may be delegated")
+        payload.update(
+            scope="knowledge:remove", collection_id=removal_target.collection_id,
+            knowledge_id=removal_target.knowledge_id, file_id=removal_target.file_id,
+            keep_blob=removal_target.keep_blob, action=removal_target.action,
+        )
+    if read_target:
+        if chunking_target or reindex_target:
+            raise ValueError("Read and maintenance grants are mutually exclusive")
+        payload.update(scope="knowledge:read", collection_id=read_target.collection_id,
+                       knowledge_id=read_target.knowledge_id, file_id=read_target.file_id)
+    if chunking_target:
+        if reindex_target:
+            raise ValueError("Only one maintenance scope may be delegated")
+        payload.update(scope="knowledge:chunking", collection_id=chunking_target.collection_id,
+                       knowledge_id=chunking_target.knowledge_id)
     if reindex_target:
         payload.update(
             scope="knowledge:reindex",
@@ -142,4 +185,35 @@ def verify_obo_assertion(
         if not all(isinstance(payload.get(key), str) and payload[key].strip() for key in fields):
             raise InvalidOBOAssertion("Missing reindex target")
         target = ReindexTarget(**{key: payload[key] for key in fields})
-    return OBOIdentity(principal_id, actor, issuer, target)
+    chunking = None
+    if payload.get("scope") == "knowledge:chunking":
+        if not all(isinstance(payload.get(k), str) and payload[k].strip()
+                   for k in ("collection_id", "knowledge_id")):
+            raise InvalidOBOAssertion("Missing chunking settings target")
+        chunking = ChunkingTarget(payload["collection_id"], payload["knowledge_id"])
+    read = None
+    if payload.get("scope") == "knowledge:read":
+        collection, kb, file_id = (payload.get(k) for k in ("collection_id", "knowledge_id", "file_id"))
+        if (
+            issuer != "relrag-obo/open-webui" or actor != "open-webui"
+            or not isinstance(collection, str) or not collection.strip()
+            or (kb is None and file_id is None)
+            or any(not isinstance(v, str) or not v.strip() for v in (kb, file_id) if v is not None)
+        ):
+            raise InvalidOBOAssertion("Invalid managed read target")
+        read = ReadTarget(collection, kb, file_id)
+    removal = None
+    if payload.get("scope") == "knowledge:remove":
+        fields = ("collection_id", "knowledge_id", "file_id")
+        if (
+            issuer != "relrag-obo/open-webui" or actor != "open-webui"
+            or not all(isinstance(payload.get(k), str) and payload[k].strip() for k in fields)
+            or not isinstance(payload.get("keep_blob"), bool)
+            or payload.get("action") not in ("trash", "restore")
+        ):
+            raise InvalidOBOAssertion("Invalid managed removal target")
+        removal = RemovalTarget(
+            payload["collection_id"], payload["knowledge_id"], payload["file_id"], payload["keep_blob"],
+            payload["action"],
+        )
+    return OBOIdentity(principal_id, actor, issuer, target, chunking, read, removal)

@@ -50,6 +50,7 @@ class HybridSearchInput:
     ef_search: int | None = None
     trace_search: bool = False
     benchmark_embedding: BenchmarkEmbedding | None = None
+    allow_managed: bool = False
 
 
 class HybridSearchUseCase:
@@ -84,6 +85,10 @@ class HybridSearchUseCase:
         )
         if not search_collection_ids:
             raise PermissionDenied("User does not have read access to collection")
+        if input_data.allow_managed:
+            if input_data.collection_id not in search_collection_ids:
+                raise PermissionDenied("Managed read outside the requested collection")
+            search_collection_ids = [input_data.collection_id]
 
         embedding: list[float] = []
         benchmark = input_data.benchmark_embedding
@@ -147,6 +152,7 @@ class HybridSearchUseCase:
                 "trigram_threshold": input_data.trigram_threshold,
                 "trigram_mode": input_data.trigram_mode,
                 "property_filters": input_data.filters,
+                "allow_managed": input_data.allow_managed,
             }
             if self._scope_strategy == "shared_table":
                 results = await uow.chunks.search(

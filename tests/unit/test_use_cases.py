@@ -198,12 +198,10 @@ async def test_load_document_deduplication(
     mock_embedding_provider,
 ) -> None:
     """LoadDocumentUseCase returns existing document when source_hash matches."""
-    import hashlib
-
     collection_id = uuid4()
     factory, _ = _load_document_uow_factory(collection_id=collection_id)
     content = "Duplicate content"
-    source_hash = hashlib.md5(content.encode()).digest()
+    source_hash = bytes.fromhex("2949dec1adac3e2e13dca695b9dcd0bd")
 
     # Pre-create document and pack in UoW
     uow = FakeUnitOfWork()

@@ -21,6 +21,7 @@ from relrag.application.use_cases.document.load_document import (
 )
 from relrag.domain.exceptions import PermissionDenied
 from relrag.infrastructure.document_parsers.registry import parse_file
+from relrag.infrastructure.document_parsers.vision import VisionUnavailable
 from relrag.infrastructure.embedding.openai_provider import EmbeddingsUnavailable
 from relrag.infrastructure.persistence.postgres.index_state import index_receipt
 from relrag.infrastructure.s3_ingestion.reindex_lease import (
@@ -107,6 +108,8 @@ async def refresh(
             parsed = await asyncio.to_thread(parse_file, data, original.name, original.mime)
         if not parsed.text.strip() or not parsed.source_segments:
             return 422
+    except VisionUnavailable:
+        return 503
     except (ValueError, OSError):
         return 422
     try:
@@ -128,6 +131,7 @@ async def refresh(
                 original.digest,
                 parsed.preview,
                 knowledge_id=knowledge,
+                managed=True,
                 document_id=original.document_id,
                 reindex_claim=claim,
             ),
@@ -282,11 +286,11 @@ async def _refresh_source(worker: "S3IngestionWorker", subject: str, job: Claim)
     )
 
 
-async def process_refresh(worker: "S3IngestionWorker", subject: str) -> None:
-    """Only abandoned claims get another attempt. Ordinary failures are terminal."""
+async def process_refresh(worker: "S3IngestionWorker", subject: str) -> bool:
+    """Return whether a job was claimed. Only abandoned claims get another attempt."""
     job = await claim_next(worker.pool, worker.domain.name, worker.collection_id)
     if not job:
-        return
+        return False
 
     status: int | None
     try:
@@ -296,7 +300,7 @@ async def process_refresh(worker: "S3IngestionWorker", subject: str) -> None:
             async with asyncio.timeout(840):
                 status = await while_claimed(worker.pool, job, _refresh_claim(worker, subject, job))
                 if status is None:
-                    return
+                    return True
     except (TimeoutError, ConnectTimeoutError, ReadTimeoutError):
         status = 504
     except ClientError as exc:
@@ -317,3 +321,4 @@ async def process_refresh(worker: "S3IngestionWorker", subject: str) -> None:
         await conn.execute(
             "DELETE FROM s3_reindex_job WHERE finished_at < now() - interval '1 day'"
         )
+    return True

@@ -115,6 +115,15 @@ def test_eml_uses_html_body_when_plain_text_is_missing() -> None:
     assert "<p>" not in result.text
 
 
+def test_fb2_rejects_doctype_before_extracting_text() -> None:
+    data = (
+        b'<!DOCTYPE FictionBook [<!ENTITY item "not part of the book">]>'
+        b'<FictionBook><body><p>&item;</p></body></FictionBook>'
+    )
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        parse_file(data, filename="book.fb2")
+
+
 def test_fb2_extracts_text_metadata_and_ignores_embedded_binary() -> None:
     data = b"""<?xml version="1.0" encoding="utf-8"?>
     <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">

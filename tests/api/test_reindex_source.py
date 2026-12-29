@@ -166,7 +166,7 @@ def worker(api):
 
 
 async def test_claim_uses_canonical_key_without_holding_connection(api, worker):
-    await process_refresh(worker, WORKER_SUBJECT)
+    assert await process_refresh(worker, WORKER_SUBJECT)
     sql, params = api.conn.execute.await_args_list[0].args
     assert "FOR UPDATE SKIP LOCKED" in sql and params == ("public", api.collection)
     worker.s3.get_object.assert_called_once_with(Bucket="canonical", Key=worker.blob)

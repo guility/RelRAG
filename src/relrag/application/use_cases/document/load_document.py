@@ -1,7 +1,8 @@
 """Load document use case."""
 
+import asyncio
 import hashlib
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
@@ -23,11 +24,16 @@ from relrag.application.ports import (
 )
 from relrag.application.ports.embedding_provider import EmbeddingCheckpoint
 from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
+from relrag.application.use_cases.document.file_chunks import file_chunks
 from relrag.application.use_cases.document.source_locations import anchored_chunks
 from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.domain.entities import Chunk, Configuration, Document, Pack, Property
 from relrag.domain.exceptions import PermissionDenied
 from relrag.domain.value_objects import PermissionAction, PropertyType
+
+Finish = Callable[[], Awaitable[DocumentOutput]]
+Prepare = Callable[[UnitOfWork], Awaitable[tuple[list[Chunk], Finish]]]
+Publish = Callable[[Prepare], Awaitable[DocumentOutput]]
 
 
 class SourceConflict(ValueError):
@@ -47,6 +53,8 @@ class IndexSource:
     ingest_claim: tuple[int, datetime] | None = None
     checkpoint_scope: bytes | None = None
     ingest_attempt: str | None = None
+    managed: bool = False
+    bulk: bool = False
 
 
 class LoadDocumentUseCase:
@@ -60,6 +68,7 @@ class LoadDocumentUseCase:
         embedding_provider: EmbeddingProvider,
         *,
         document_prefix: str = "",
+        bulk_publish: Publish | None = None,
         checkpoint_factory: Callable[[IndexSource, UUID, str, Configuration], EmbeddingCheckpoint] | None = None,
     ) -> None:
         self._uow_factory = unit_of_work_factory
@@ -68,8 +77,9 @@ class LoadDocumentUseCase:
         self._embedding_provider = embedding_provider
         self._document_prefix = document_prefix
         self._checkpoint_factory = checkpoint_factory
+        self._bulk_publish = bulk_publish
 
-    async def _require_write(self, user_id: str, collection_id: UUID) -> None:
+    async def require_write(self, user_id: str, collection_id: UUID) -> None:
         if not await self._permission_checker.check(user_id, collection_id, PermissionAction.WRITE):
             raise PermissionDenied("User does not have write access to collection")
 
@@ -105,10 +115,14 @@ class LoadDocumentUseCase:
         source: IndexSource | None, timing: IndexTiming,
     ) -> DocumentOutput:
         collection_id = input_data.collection_id
-        await self._require_write(user_id, collection_id)
-        source_hash = input_data.source_hash or hashlib.md5(input_data.content.encode()).digest()
+        await self.require_write(user_id, collection_id)
+        # Keep existing content deduplication IDs stable across upgrades.
+        source_hash = input_data.source_hash or hashlib.md5(
+            input_data.content.encode(), usedforsecurity=False
+        ).digest()
         target_collection = collection_id if reindex else None
 
+        managed_id = source.file_id if source and source.managed else None
         async with transaction_time("postgres_lookup"), self._uow_factory() as uow:
             existing, previous_pack = await self._target(uow, source_hash, target_collection)
             if reindex and source and source.document_id is not None:
@@ -121,6 +135,7 @@ class LoadDocumentUseCase:
             config = await uow.configurations.get_by_collection_id(collection_id)
             if not config:
                 raise ValueError("Collection has no configuration")
+            profile = await uow.file_profile(managed_id, lock=False) if managed_id else None
             # Only a new managed upload may borrow vectors. Repairs must replace
             # even seemingly unchanged rows from a potentially damaged index.
             reusable = {}
@@ -135,10 +150,15 @@ class LoadDocumentUseCase:
             strategy=config.chunking_strategy,
         )
         with measure("chunk"):
-            chunks_text, chunk_locations = anchored_chunks(
-                input_data.content, input_data.source_segments,
-                lambda unit: self._chunker.chunk(unit, chunking_config),
-            )
+            if profile:
+                chunks_text, chunk_locations = await asyncio.to_thread(
+                    file_chunks, input_data.content, input_data.source_segments or [], profile
+                )
+            else:
+                chunks_text, chunk_locations = anchored_chunks(
+                    input_data.content, input_data.source_segments,
+                    lambda unit: self._chunker.chunk(unit, chunking_config),
+                )
         if reindex and not chunks_text:
             raise SourceConflict("An empty document cannot replace a working index")
         timing.chunks = len(chunks_text)
@@ -169,22 +189,9 @@ class LoadDocumentUseCase:
                 expected_dimensions=config.embedding_dimensions,
             )
 
-        await self._require_write(user_id, collection_id)
-        async with transaction_time("postgres_transaction"), self._uow_factory() as uow:
-            await uow.lock_index_target(
-                collection_id, source_hash, previous_pack.id if previous_pack else None
-            )
-            if await uow.configurations.get_by_collection_id(collection_id) != config:
-                raise SourceConflict("Collection configuration changed during embedding")
-            current, current_pack = await self._target(uow, source_hash, target_collection)
-            if not reindex and current and current_pack:
-                # Another upload completed first. Reuse its index without replacing it.
-                timing.reuse_ratio = 1.0
-                with measure("publish"):
-                    return await self._reuse(uow, collection_id, current, current_pack, source)
-            if (current, current_pack) != (existing, previous_pack):
-                raise SourceConflict("Index target changed during embedding")
+        await self.require_write(user_id, collection_id)
 
+        async def store_target(uow: UnitOfWork) -> tuple[Document, Pack, dict[int, UUID]]:
             now = datetime.now(UTC)
             doc_id = existing.id if existing else uuid4()
             document = Document(
@@ -222,7 +229,28 @@ class LoadDocumentUseCase:
                         retained_ids[pos] = old.id
             else:
                 await uow.packs.create(pack)
+            return document, pack, retained_ids
 
+        async def lock_target(uow: UnitOfWork) -> None:
+            await uow.lock_index_target(
+                collection_id, source_hash, previous_pack.id if previous_pack else None
+            )
+            if await uow.configurations.get_by_collection_id(collection_id) != config:
+                raise SourceConflict("Collection configuration changed during embedding")
+            if managed_id and await uow.file_profile(managed_id, lock=True) != profile:
+                raise SourceConflict("Chunk settings changed during embedding")
+
+        async def prepare(uow: UnitOfWork) -> tuple[list[Chunk], Finish]:
+            await lock_target(uow)
+            current, current_pack = await self._target(uow, source_hash, target_collection)
+            if not reindex and current and current_pack:
+                # Another upload completed first. Reuse its index without replacing it.
+                timing.reuse_ratio = 1.0
+                return [], lambda: self._reuse(uow, collection_id, current, current_pack, source)
+            if (current, current_pack) != (existing, previous_pack):
+                raise SourceConflict("Index target changed during embedding")
+
+            document, pack, retained_ids = await store_target(uow)
             chunk_entities = [
                 Chunk(
                     id=retained_ids.get(i) or uuid4(),
@@ -234,36 +262,50 @@ class LoadDocumentUseCase:
                 )
                 for i, emb in zip(missing, embeddings, strict=True)
             ]
-            with measure("postgres_write"):
-                await uow.chunks.create_batch(chunk_entities)
+
+            async def finish() -> DocumentOutput:
                 if source and copies:
                     await uow.copy_vectors(source, collection_id, pack.id, copies)
 
-            properties = [
-                Property(
-                    document_id=doc_id,
-                    key=k,
-                    value=v[0],
-                    property_type=PropertyType(v[1]),
-                )
-                for k, v in input_data.properties.items()
-            ]
-            if properties and not existing:
-                await uow.properties.create_batch(properties)
-
-            timing.reuse_ratio = (len(copies) + resumed) / len(chunks_text) if chunks_text else None
-            with measure("publish"):
-                await uow.packs.add_to_collection(pack.id, input_data.collection_id)
-                if source:
-                    await uow.publish_extraction(
-                        source, input_data.collection_id, document.id, reindex=reindex, built=True
+                properties = [
+                    Property(
+                        document_id=document.id,
+                        key=k,
+                        value=v[0],
+                        property_type=PropertyType(v[1]),
                     )
+                    for k, v in input_data.properties.items()
+                ]
+                if properties and not existing:
+                    await uow.properties.create_batch(properties)
 
-        return DocumentOutput(
-            id=document.id,
-            content=document.content,
-            source_hash=document.source_hash,
-            created_at=document.created_at,
-            updated_at=document.updated_at,
-            deleted_at=document.deleted_at,
-        )
+                timing.reuse_ratio = (len(copies) + resumed) / len(chunks_text) if chunks_text else None
+                with measure("publish"):
+                    await uow.packs.add_to_collection(pack.id, input_data.collection_id)
+                    if source:
+                        await uow.publish_extraction(
+                            source, input_data.collection_id, document.id, reindex=reindex, built=True
+                        )
+
+                return DocumentOutput(
+                    id=document.id,
+                    content=document.content,
+                    source_hash=document.source_hash,
+                    created_at=document.created_at,
+                    updated_at=document.updated_at,
+                    deleted_at=document.deleted_at,
+                )
+
+            return chunk_entities, finish
+
+        if (self._bulk_publish and source and source.bulk and source.knowledge_id
+                and source.ingest_claim and not existing and not copies and not reindex
+                and config.embedding_dimensions == 1024):
+            with measure("bulk_wait_commit"):
+                return await self._bulk_publish(prepare)
+        async with transaction_time("postgres_transaction"), self._uow_factory() as uow:
+            rows, complete = await prepare(uow)
+            if rows or copies:
+                with measure("postgres_write"):
+                    await uow.chunks.create_batch(rows)
+            return await complete()

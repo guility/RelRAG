@@ -8,11 +8,10 @@ from uuid import UUID, uuid4
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from relrag.config import get_settings
 from relrag.domain.value_objects import SourceSegment
 from relrag.infrastructure.document_parsers.base import ParseResult
 from relrag.infrastructure.s3_ingestion.reindex_lease import EventClaim
-
-PARSER_VERSION = 1
 
 
 async def lock_blob(conn: AsyncConnection, domain: str, blob: str) -> None:
@@ -24,7 +23,7 @@ async def lock_blob(conn: AsyncConnection, domain: str, blob: str) -> None:
 
 def snapshot(parsed: ParseResult) -> dict[str, object]:
     return {
-        "version": PARSER_VERSION,
+        "version": get_settings().parser_version,
         "text": parsed.text,
         "properties": parsed.properties,
         "segments": [asdict(segment) for segment in parsed.source_segments],

@@ -63,6 +63,23 @@ async def test_vector_search_uses_at_least_the_candidate_breadth(dimensions, req
     assert args == (str(expected),)
 
 
+@pytest.mark.asyncio
+async def test_scoped_vector_keeps_ordered_stream_until_access_checked_limit():
+    conn = FakeConnection(uuid4(), [], 1024)
+    await PostgresChunkRepository(conn).search(
+        [0.1] * 1024,
+        collection_id=conn.collection_id,
+        query_fts="NCT12345678",
+        property_filters={"knowledge_id": {"eq": "kb"}},
+    )
+    [vector] = [q for q, _ in conn.calls if "WITH compatible" in q]
+    assert "WHERE id = c.pack_id LIMIT 1" in vector
+    assert vector.rindex("s3_external_file_tombstone") < vector.rindex("ORDER BY")
+    assert vector.rindex("ORDER BY") < vector.rindex("LIMIT %s")
+    [fts] = [q for q, _ in conn.calls if "ts_rank_cd(" in q]
+    assert "JOIN pack p ON p.id = c.pack_id" in fts
+
+
 def _search_service(conn):
     permissions = AsyncMock()
     permissions.resolve_search_scope.return_value = [conn.collection_id]

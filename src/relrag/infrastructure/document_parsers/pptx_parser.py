@@ -1,18 +1,41 @@
 """Parser for .pptx (PowerPoint)."""
 
 import io
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 from pptx import Presentation
+from pptx.oxml.ns import qn
 
 from relrag.domain.value_objects import PropertyType
 from relrag.infrastructure.document_parsers.base import ParseResult, join_source_parts
 from relrag.infrastructure.document_parsers.metadata_keys import (
     normalize_value_for_storage,
 )
+from relrag.infrastructure.document_parsers.vision import ImageReader
 
 
-def parse_pptx(data: bytes, filename: str | None = None) -> ParseResult:
+def _pictures(element: Any, part: Any, images: ImageReader) -> Iterator[str]:
+    # Only embedded pictures and fills. A linked shape may have no image relationship.
+    for blip in element.iter(qn("a:blip")):
+        ref = blip.get(qn("r:embed"))
+        if ref:
+            yield images.describe(part.get_image(ref).blob)
+
+
+def _slide_parts(shapes: Any, images: ImageReader | None) -> Iterator[str]:
+    for shape in shapes:
+        if images and hasattr(shape, "shapes"):
+            yield from _slide_parts(shape.shapes, images)
+            continue
+        if images:
+            yield from _pictures(shape.element, shape.part, images)
+        if hasattr(shape, "text") and shape.text:
+            yield shape.text
+
+
+def parse_pptx(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Extract text from slides and core properties from .pptx."""
     try:
         prs = Presentation(io.BytesIO(data))
@@ -21,9 +44,10 @@ def parse_pptx(data: bytes, filename: str | None = None) -> ParseResult:
     parts: list[tuple[str, dict[str, object]]] = []
     for slide_number, slide in enumerate(prs.slides, start=1):
         slide_parts: list[str] = []
-        for shape in slide.shapes:
-            if hasattr(shape, "text") and shape.text:
-                slide_parts.append(shape.text)
+        if images:
+            for background in slide.element.xpath("./p:cSld/p:bg"):
+                slide_parts.extend(_pictures(background, slide.part, images))
+        slide_parts.extend(_slide_parts(slide.shapes, images))
         slide_text = "\n".join(slide_parts).strip()
         if slide_text:
             parts.append(

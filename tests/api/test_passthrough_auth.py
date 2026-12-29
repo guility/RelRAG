@@ -11,6 +11,7 @@ from falcon.testing import TestClient
 
 from relrag.domain.value_objects import PermissionAction
 from relrag.infrastructure.auth.obo import issue_obo_assertion
+from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 from relrag.interfaces.api.resources.search import SearchResource
@@ -36,7 +37,7 @@ def api():
     app.add_route("/v1/collections/{collection_id}/search", SearchResource(search))
     app.add_route(
         "/v1/external/files/{file_reference}/content",
-        S3FileResource(Mock(), permissions),
+        S3FileResource(Mock(), permissions, read_file),
         suffix="content",
     )
     token = issue_obo_assertion(principal_id="reader", actor="ui", issuer=issuer, secret=secret)
@@ -134,7 +135,7 @@ def test_gateway_membership_sync_requires_signed_openwebui_identity(
     pool.connection.return_value.__aenter__.return_value = conn
     app.add_route(
         "/v1/collections/{collection_id}/external/knowledge-memberships",
-        S3FileResource(pool, permissions),
+        S3FileResource(pool, permissions, read_file),
         suffix="knowledge_memberships",
     )
     result = TestClient(app).simulate_put(
@@ -175,11 +176,12 @@ def test_gateway_delete_only_allows_scoped_openwebui_soft_delete(
     permissions.check.return_value = can_write
     row = (uuid4(), INDEX, None, None, "public", "ready", None, None, None, False, "sample")
     cursor = AsyncMock()
-    cursor.fetchone.side_effect = [row, None]
+    # Initial lookup, absence of a protected grace period, then soft deletion.
+    cursor.fetchone.side_effect = [row, None, None]
     pool = MagicMock()
     conn = MagicMock(execute=AsyncMock(return_value=cursor))
     pool.connection.return_value.__aenter__.return_value = conn
-    app.add_route("/v1/external/files/{file_reference}", S3FileResource(pool, permissions))
+    app.add_route("/v1/external/files/{file_reference}", S3FileResource(pool, permissions, read_file))
     params = {"mode": mode}
     if collection:
         params["collection_id"] = str(collection)

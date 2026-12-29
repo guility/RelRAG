@@ -4,6 +4,7 @@ from uuid import UUID
 
 import pytest
 
+from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 
 
@@ -56,10 +57,10 @@ class _Request:
 
 @pytest.mark.asyncio
 async def test_get_indexed_file_content_resolves_openwebui_reference_with_read_access():
-    collection_id = UUID("19f6144c-8113-46e6-9521-605e5c888769")
+    collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(("Parsed HTML slide text",))
     permissions = _PermissionChecker()
-    resource = S3FileResource(pool, permissions)
+    resource = S3FileResource(pool, permissions, read_file)
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
@@ -81,25 +82,27 @@ async def test_get_indexed_file_content_resolves_openwebui_reference_with_read_a
 
 @pytest.mark.asyncio
 async def test_get_indexed_file_content_rejects_users_without_read_access():
-    collection_id = UUID("19f6144c-8113-46e6-9521-605e5c888769")
+    collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(("Parsed HTML slide text",))
     permissions = _PermissionChecker(allowed=False)
-    resource = S3FileResource(pool, permissions)
+    resource = S3FileResource(pool, permissions, read_file)
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
-    await resource.on_get_content(req, resp, "openwebui-file-123")
+    from relrag.interfaces.api.errors import APIError
 
-    assert resp.status == "403 Forbidden"
-    assert resp.media == {"error": "Permission denied"}
+    with pytest.raises(APIError) as denied:
+        await resource.on_get_content(req, resp, "openwebui-file-123")
+    assert denied.value.status == "403 Forbidden"
+    assert denied.value.to_dict()["error"]["code"] == "PERMISSION_DENIED"
     assert pool.connection_obj.statements == []
 
 
 @pytest.mark.asyncio
 async def test_get_indexed_file_content_returns_not_found_until_ingestion_finishes():
-    collection_id = UUID("19f6144c-8113-46e6-9521-605e5c888769")
+    collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(None)
-    resource = S3FileResource(pool, _PermissionChecker())
+    resource = S3FileResource(pool, _PermissionChecker(), read_file)
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
@@ -116,10 +119,10 @@ async def test_get_indexed_file_content_returns_not_found_until_ingestion_finish
     ("pending", "failed", "failed"), ("ready", "failed", "ready"),
 ])
 async def test_status_preserves_available_text_during_retries(state, inbox, expected):
-    req = _Request("19f6144c-8113-46e6-9521-605e5c888769")
+    req = _Request("c97613e4-5130-42fe-a956-19f24696d510")
     req.params["view"] = "status"
     resp = SimpleNamespace()
-    resource = S3FileResource(_Pool((None, state, inbox, False, True)), _PermissionChecker())
+    resource = S3FileResource(_Pool((None, state, inbox, False, True)), _PermissionChecker(), read_file)
     await resource.on_get_content(req, resp, "managed")
     assert resp.media == {"status": expected, "has_preview": False, "has_text": True}
 
@@ -129,7 +132,7 @@ async def test_status_preserves_available_text_during_retries(state, inbox, expe
 async def test_passages_read_only_published_scoped_chunks(state, status):
     from unittest.mock import AsyncMock
 
-    req = _Request("19f6144c-8113-46e6-9521-605e5c888769")
+    req = _Request("c97613e4-5130-42fe-a956-19f24696d510")
     req.params.update(view="passages", knowledge_id="current")
     req.get_param_as_int = lambda name, **kwargs: kwargs["default"]
     pool = _Pool(None)
@@ -138,7 +141,7 @@ async def test_passages_read_only_published_scoped_chunks(state, status):
         SimpleNamespace(fetchall=AsyncMock(return_value=[("chunk","target",{"block":3})])),
     ])
     resp = SimpleNamespace()
-    await S3FileResource(pool, _PermissionChecker()).on_get_content(req,resp,"file")
+    await S3FileResource(pool, _PermissionChecker(), read_file).on_get_content(req,resp,"file")
     assert resp.status == status
     if state == "ready":
         assert resp.media["passages"][0]["chunk_id"] == "chunk"

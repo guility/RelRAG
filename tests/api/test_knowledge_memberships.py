@@ -9,6 +9,7 @@ import falcon
 import pytest
 
 from relrag.domain.value_objects import PermissionAction
+from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.interfaces.api.middleware.auth import RequestUser
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 
@@ -34,7 +35,7 @@ def client():
             context=SimpleNamespace(user=user), get_media=AsyncMock(return_value=body)
         )
         resp = SimpleNamespace()
-        await S3FileResource(pool, permissions).on_put_knowledge_memberships(
+        await S3FileResource(pool, permissions, read_file).on_put_knowledge_memberships(
             req, resp, str(collection)
         )
         return resp

@@ -1,28 +1,110 @@
 """Logical-file soft/hard deletion and restore endpoints for S3-backed uploads."""
 
 import json
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import falcon.asgi
+from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.ports import PermissionChecker
 from relrag.domain.value_objects import PermissionAction
 from relrag.infrastructure.s3_ingestion.extraction import lock_blob
+from relrag.infrastructure.s3_ingestion.knowledge_trash import (
+    purge_locked,
+    restore_membership,
+    retained,
+)
+from relrag.interfaces.api.errors import forbidden
 from relrag.interfaces.api.middleware.auth import RequestUser
+
+ReadFile = Callable[[AsyncConnection, UUID, str, str, bool], Awaitable[tuple[Any, ...] | None]]
 
 
 def _is_openwebui_actor(user: RequestUser) -> bool:
     return user.actor == "open-webui" and user.issuer == "relrag-obo/open-webui"
 
 
+async def _lock_last_membership(conn: AsyncConnection, row: tuple[Any, ...], kb: str) -> bool:
+    """Serialize against add/remove and GC. Never infer exclusivity from missing metadata."""
+    if row[3]:
+        await lock_blob(conn, row[4], row[3])
+    cursor = await conn.execute(
+        """SELECT metadata FROM logical_file
+           WHERE id=%s AND collection_id=%s AND external_ref_id=%s
+             AND source_key=%s AND source_version_id=%s AND source_object_deleted=%s
+             AND domain=%s AND blob_key IS NOT DISTINCT FROM %s
+             AND state IN ('ready','pending','failed') AND deleted_at IS NULL
+           FOR UPDATE""",
+        (row[0], row[1], row[10], row[7], row[8], row[9], row[4], row[3]),
+    )
+    current = await cursor.fetchone()
+    if not current or not isinstance(current[0], dict):
+        return False
+    metadata = current[0]
+    ids = metadata.get("OpenWebUI-Knowledge-Ids", [])
+    if not isinstance(ids, list):
+        return False
+    if "OpenWebUI-Knowledge-Id" in metadata:
+        ids = [*ids, metadata["OpenWebUI-Knowledge-Id"]]
+    return bool(ids) and all(value == kb for value in ids)
+
+
 class S3FileResource:
     """Manage RelRAG logical file references from adapters and direct S3 writers."""
 
-    def __init__(self, pool: AsyncConnectionPool, permission_checker: PermissionChecker) -> None:
+    def __init__(self, pool: AsyncConnectionPool, permission_checker: PermissionChecker, read_file: ReadFile) -> None:
+        self._read_file = read_file
         self._pool = pool
         self._permission_checker = permission_checker
+
+    async def on_get_retention(
+        self, req: falcon.asgi.Request, resp: falcon.asgi.Response, collection_id: str,
+    ) -> None:
+        await self._retention(req, resp, collection_id)
+
+    async def on_post_retention(
+        self, req: falcon.asgi.Request, resp: falcon.asgi.Response, collection_id: str,
+    ) -> None:
+        await self._retention(req, resp, collection_id)
+
+    async def _retention(
+        self, req: falcon.asgi.Request, resp: falcon.asgi.Response, collection_id: str,
+    ) -> None:
+        user = getattr(req.context, "user", None)
+        if not user:
+            resp.status = falcon.HTTP_401
+            return
+        try:
+            index = UUID(collection_id)
+        except ValueError:
+            resp.status = falcon.HTTP_400
+            return
+        if not await self._permission_checker.check(user.user_id, index, PermissionAction.ADMIN):
+            resp.status = falcon.HTTP_403
+            return
+        if req.method == "POST":
+            data = await req.get_media()
+            days = data.get("days") if isinstance(data, dict) else None
+            if type(days) is not int or not 1 <= days <= 3650:
+                resp.status = falcon.HTTP_400
+                resp.media = {"error": "days must be an integer from 1 to 3650"}
+                return
+            query = ("UPDATE collection SET knowledge_trash_days=%s, updated_at=now() "
+                     "WHERE id=%s AND deleted_at IS NULL RETURNING knowledge_trash_days")
+            values: tuple[Any, ...] = (days, index)
+        else:
+            query = "SELECT knowledge_trash_days FROM collection WHERE id=%s AND deleted_at IS NULL"
+            values = (index,)
+        async with self._pool.connection() as conn:
+            row = await (await conn.execute(query, values)).fetchone()
+        if not row:
+            resp.status = falcon.HTTP_404
+            return
+        resp.media = {"days": row[0]}
 
     async def on_put_knowledge_memberships(
         self,
@@ -241,43 +323,13 @@ class S3FileResource:
             user.user_id, collection_id
         )
         if collection_id not in readable_collections:
-            resp.status = falcon.HTTP_403
-            resp.media = {"error": "Permission denied"}
-            return
+            raise forbidden()
 
         view = req.get_param("view") or "content"
-        field = {
-            "status": "NULL",
-            "preview": "lf.preview",
-        }.get(view, "coalesce(d.content, lf.extraction->>'text')")
+        # A delegated reference must match the upload, never a different row's local ID.
+        delegated = getattr(user, "read_target", None) is not None
         async with self._pool.connection() as conn:
-            cursor = await conn.execute(
-                f"""
-                SELECT {field}, lf.state, ev.state, lf.preview IS NOT NULL,
-                       lf.extraction IS NOT NULL OR d.id IS NOT NULL, d.id, lf.id
-                FROM logical_file lf
-                LEFT JOIN document d ON d.id = lf.document_id AND d.deleted_at IS NULL
-                LEFT JOIN LATERAL (
-                    SELECT state FROM s3_event_inbox e WHERE e.domain=lf.domain
-                      AND e.bucket=lf.source_bucket AND e.object_path=lf.source_key
-                      AND e.source_version_id IN (lf.source_version_id, 'v_' || lf.source_version_id)
-                      AND NOT e.is_directory
-                      AND e.event_type='create' ORDER BY id DESC LIMIT 1
-                ) ev ON true
-                WHERE lf.collection_id = %s
-                  AND (lf.external_ref_id = %s OR lf.id::text = %s)
-                  AND lf.deleted_at IS NULL
-                  AND NOT EXISTS (SELECT 1 FROM s3_external_file_tombstone t
-                      WHERE t.collection_id=lf.collection_id AND t.domain=lf.domain
-                      AND t.external_ref_id=lf.external_ref_id)
-                  AND ((lf.state IN ('pending','failed') AND lf.document_id IS NULL)
-                    OR (lf.state='ready' AND EXISTS (
-                      SELECT 1 FROM pack p JOIN pack_collection pc ON pc.pack_id=p.id
-                      WHERE p.document_id=d.id AND p.deleted_at IS NULL
-                        AND pc.collection_id=lf.collection_id)))
-                ORDER BY (lf.external_ref_id = %s) DESC, lf.created_at DESC LIMIT 1
-                """, (collection_id, file_reference, file_reference, file_reference))
-            row = await cursor.fetchone()
+            row = await self._read_file(conn, collection_id, file_reference, view, delegated)
             if row and view == "passages":
                 from relrag.application.use_cases.document.source_locations import (
                     passages_in_window,
@@ -303,7 +355,7 @@ class S3FileResource:
                     row[0], await cur.fetchall(), start, min(end, start+50000)))}
                 resp.status = falcon.HTTP_200
                 return
-            if not row and view == "status":
+            if delegated and not row and view == "status":
                 event = await conn.execute(
                     """SELECT e.state FROM s3_event_inbox e
                        JOIN collection c ON c.classification::text=e.domain
@@ -348,15 +400,23 @@ class S3FileResource:
             resp.media = {"error": "Unauthorized"}
             return
         mode = req.get_param("mode") or "soft"
-        if mode not in {"soft", "hard"}:
+        removal = getattr(user, "removal_target", None)
+        requested_collection = req.get_param("collection_id")
+        if mode in ("if_last", "trash") or removal:
+            if (
+                not removal or removal.action != "trash" or mode != "trash" or not _is_openwebui_actor(user)
+                or removal.file_id != file_reference or removal.collection_id != requested_collection
+            ):
+                resp.status = falcon.HTTP_403
+                return
+            mode = "soft"
+        elif mode not in {"soft", "hard"}:
             resp.status = falcon.HTTP_400
             resp.media = {"error": "mode must be soft or hard"}
             return
 
-        requested_collection = req.get_param("collection_id")
-        # The gateway exposes Open WebUI's reversible removal only. The collection
-        # must match the file and the delegated user still needs WRITE below.
-        if getattr(user, "via_passthrough", False):
+        # A general passthrough assertion never authorizes physical deletion.
+        if getattr(user, "via_passthrough", False) and not removal:
             if not _is_openwebui_actor(user) or mode != "soft":
                 resp.status = falcon.HTTP_403
                 resp.media = {"error": "Only Open WebUI soft deletion is allowed via passthrough"}
@@ -381,6 +441,19 @@ class S3FileResource:
             )
             row = await cursor.fetchone()
 
+        if removal:
+            if requested_collection_id is None or requested_collection_id not in (
+                await self._permission_checker.resolve_search_scope(user.user_id, requested_collection_id)
+            ):
+                resp.status = falcon.HTTP_403
+                return
+            if (
+                not row or row[10] != file_reference or row[1] != requested_collection_id
+                or row[7] != f"__relrag_refs/openwebui/{file_reference}.json"
+            ):
+                resp.status = falcon.HTTP_409
+                resp.media = {"error": "Managed upload not registered"}
+                return
         if row:
             collection_id = row[1]
             domain = row[4]
@@ -407,7 +480,7 @@ class S3FileResource:
             domain = str(collection_row[0])
 
         action = PermissionAction.DELETE if mode == "hard" else PermissionAction.WRITE
-        if not await self._permission_checker.check(user.user_id, collection_id, action):
+        if not removal and not await self._permission_checker.check(user.user_id, collection_id, action):
             resp.status = falcon.HTTP_403
             resp.media = {"error": "Permission denied"}
             return
@@ -415,6 +488,45 @@ class S3FileResource:
         now = datetime.now(UTC)
         async with self._pool.connection() as conn:
             async with conn.transaction():
+                if row and not removal and mode == "hard" and row[3]:
+                    await lock_blob(conn, row[4], row[3])
+                if row and not removal and await retained(conn, row[0]):
+                    resp.status = falcon.HTTP_409
+                    return
+                expiry = None
+                if removal and row:
+                    if not await _lock_last_membership(conn, row, removal.knowledge_id):
+                        # A lost response may be retried. Never extend the original deadline.
+                        existing = await conn.execute(
+                            "SELECT expires_at FROM knowledge_file_trash WHERE file_id=%s AND knowledge_id=%s "
+                            "AND expires_at > now() FOR UPDATE",
+                            (row[0], removal.knowledge_id),
+                        )
+                        saved = await existing.fetchone()
+                        if not saved:
+                            resp.status = falcon.HTTP_409
+                            resp.media = {"error": "Knowledge membership changed"}
+                            return
+                        resp.media = {"status": "deleted", "mode": "trash", "indexed": True,
+                                      "expires_at": int(saved[0].timestamp())}
+                        return
+                    archive = await conn.execute(
+                        """INSERT INTO knowledge_file_trash
+                               (file_id, knowledge_id, previous_state, keep_blob, expires_at)
+                           SELECT f.id, %s, f.state, %s, date_trunc('second', now())
+                                  + make_interval(days => c.knowledge_trash_days)
+                           FROM logical_file f JOIN collection c ON c.id=f.collection_id WHERE f.id=%s
+                           RETURNING expires_at""",
+                        (removal.knowledge_id, removal.keep_blob, row[0]),
+                    )
+                    saved = await archive.fetchone()
+                    if not saved:
+                        raise RuntimeError("Managed file disappeared under lock")
+                    expiry = int(saved[0].timestamp())
+                    await conn.execute(
+                        """UPDATE logical_file SET metadata=jsonb_set(metadata - 'OpenWebUI-Knowledge-Id',
+                           '{OpenWebUI-Knowledge-Ids}', '[]'::jsonb) WHERE id=%s""", (row[0],),
+                    )
                 tombstone_ref = row[10] if row and row[10] else file_reference
                 needs_tombstone = (
                     not row
@@ -466,51 +578,37 @@ class S3FileResource:
                             (now, now, updated[0], updated[0]),
                         )
                 elif row:
-                    if not row[9]:
-                        await conn.execute(
-                            """
-                            INSERT INTO s3_source_delete_outbox (
-                                domain, source_bucket, source_key, source_version_id,
-                                external_ref_id, state, attempts, created_at
-                            ) VALUES (%s, %s, %s, %s, %s, 'pending', 0, %s)
-                            ON CONFLICT (domain, source_bucket, source_key, source_version_id)
-                            DO UPDATE SET external_ref_id = EXCLUDED.external_ref_id,
-                                          state = 'pending', last_error = NULL, processed_at = NULL
-                            """,
-                            (row[4], row[6], row[7], row[8], row[10], now),
-                        )
-                    if row[3]:
-                        await lock_blob(conn, row[4], row[3])
-                    # The worker may have published between the permission check
-                    # and this transaction. Delete the actual linked document.
-                    cursor = await conn.execute(
-                        "DELETE FROM logical_file WHERE id = %s RETURNING document_id", (row[0],)
-                    )
-                    removed = await cursor.fetchone()
-                    if removed and removed[0]:
-                        await conn.execute(
-                            "DELETE FROM document WHERE id = %s AND NOT EXISTS "
-                            "(SELECT 1 FROM logical_file WHERE document_id = %s)",
-                            (removed[0], removed[0]),
-                        )
-                    if removed and row[3]:
-                        cursor = await conn.execute(
-                            "SELECT 1 FROM logical_file WHERE domain = %s AND blob_key = %s LIMIT 1",
-                            (row[4], row[3]),
-                        )
-                        if await cursor.fetchone() is None:
-                            await conn.execute(
-                                """
-                                INSERT INTO s3_blob_delete_outbox (
-                                    domain, blob_key, state, attempts, created_at
-                                ) VALUES (%s, %s, 'pending', 0, %s)
-                                ON CONFLICT (domain, blob_key) DO UPDATE
-                                SET state = 'pending', last_error = NULL, processed_at = NULL
-                                """,
-                            (row[4], row[3], now),
-                            )
+                    await purge_locked(conn, row, now, keep_blob=False)
         resp.status = falcon.HTTP_202 if (mode == "hard" or not row) else falcon.HTTP_200
         resp.media = {"status": "deleted", "mode": mode, "indexed": bool(row)}
+        if expiry is not None:
+            resp.media.update(mode="trash", expires_at=expiry)
+
+    async def on_post_restore(
+        self, req: falcon.asgi.Request, resp: falcon.asgi.Response, file_reference: str,
+    ) -> None:
+        user = getattr(req.context, "user", None)
+        target = getattr(user, "removal_target", None)
+        if (
+            user is None or not target or target.action != "restore" or not _is_openwebui_actor(user)
+            or target.file_id != file_reference or target.collection_id != req.get_param("collection_id")
+        ):
+            resp.status = falcon.HTTP_403
+            return
+        try:
+            collection = UUID(target.collection_id)
+        except ValueError:
+            resp.status = falcon.HTTP_400
+            return
+        if collection not in await self._permission_checker.resolve_search_scope(user.user_id, collection):
+            resp.status = falcon.HTTP_403
+            return
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                if not await restore_membership(conn, collection, file_reference, target.knowledge_id):
+                    resp.status = falcon.HTTP_404
+                    return
+        resp.media = {"status": "restored", "file_id": file_reference, "knowledge_id": target.knowledge_id}
 
     async def on_put(
         self,
@@ -571,6 +669,9 @@ class S3FileResource:
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 if row:
+                    if await retained(conn, row[0]):
+                        resp.status = falcon.HTTP_409
+                        return
                     await conn.execute(
                         "UPDATE logical_file SET state = CASE WHEN document_id IS NULL THEN 'pending' ELSE 'ready' END, delete_source = NULL, deleted_at = NULL, "
                         "updated_at = %s WHERE id = %s AND state = 'soft_deleted'",

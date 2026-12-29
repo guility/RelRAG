@@ -74,6 +74,51 @@ def test_pdf_parser_records_one_based_page_locations(monkeypatch) -> None:
     }
 
 
+def test_pdf_nul_is_safe_for_jsonb_and_preserves_citation_pages() -> None:
+    import json
+    from io import BytesIO
+
+    from pypdf import PdfReader, PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    from relrag.application.use_cases.document.source_locations import anchored_chunks
+    from relrag.infrastructure.s3_ingestion.extraction import snapshot
+
+    writer = PdfWriter()
+    writer.add_metadata({"/Title": "Статус\x00ИИ"})
+    # pypdf 7 ignores text operators until a font has been selected.
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+        NameObject("/Encoding"): NameObject("/WinAnsiEncoding"),
+    })
+    for text in (b"first\x00page", b"\x00", b"last page"):
+        page = writer.add_blank_page(width=612, height=792)
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): font}),
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(b"BT /F1 12 Tf 72 720 Td (" + text + b") Tj ET")
+        page[NameObject("/Contents")] = stream
+    pdf = BytesIO()
+    writer.write(pdf)
+    assert PdfReader(pdf).pages[0].extract_text() == "first\x00page"
+
+    result = parse_file(pdf.getvalue(), filename="sample.pdf")
+
+    assert r"\u0000" not in json.dumps(snapshot(result))
+    assert result.properties["title"][0] == "Статус ИИ"
+    assert result.text == "first page\n\nlast page"
+    chunks, locations = anchored_chunks(result.text, result.source_segments, str.splitlines)
+    assert chunks == ["first page", "last page"]
+    assert locations == [
+        {"version": 1, "type": "pdf_page", "page": 1},
+        {"version": 1, "type": "pdf_page", "page": 3},
+    ]
+    assert result.preview is None  # PDF previews use the original S3 object.
+
+
 def test_pptx_parser_records_slide_locations() -> None:
     presentation = Presentation()
     for passage in ("First slide passage.", "Second slide passage."):

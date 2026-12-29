@@ -1,5 +1,8 @@
 """PostgreSQL collection repository implementation."""
 
+from __future__ import annotations
+
+import builtins
 from uuid import UUID
 
 from psycopg import AsyncConnection
@@ -17,10 +20,11 @@ class PostgresCollectionRepository:
         self, collection_id: UUID, include_deleted: bool = False
     ) -> Collection | None:
         """Get collection by id."""
-        q = "SELECT id, configuration_id, created_at, updated_at, deleted_at, name FROM collection WHERE id = %s"
-        if not include_deleted:
-            q += " AND deleted_at IS NULL"
-        cur = await self._conn.execute(q, (collection_id,))
+        cur = await self._conn.execute(
+            """SELECT id, configuration_id, created_at, updated_at, deleted_at, name
+               FROM collection WHERE id = %s AND (%s OR deleted_at IS NULL)""",
+            (collection_id, include_deleted),
+        )
         r = await cur.fetchone()
         if not r:
             return None
@@ -57,20 +61,20 @@ class PostgresCollectionRepository:
         include_deleted: bool = False,
     ) -> tuple[list[Collection], str | None]:
         """List collections with cursor pagination."""
-        conditions = []
-        _params: list[object] = []
-        if not include_deleted:
-            conditions.append("deleted_at IS NULL")
-        if cursor:
-            conditions.append("id > %s")
-            _params.append(UUID(cursor))
-        where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
-        params = tuple(_params) + (limit + 1,)
-        q = (
-            "SELECT id, configuration_id, created_at, updated_at, deleted_at, name "
-            f"FROM collection{where} ORDER BY id LIMIT %s"
+        cur = await self._conn.execute(
+            """SELECT id, configuration_id, created_at, updated_at, deleted_at, name
+               FROM collection
+               WHERE (%(include_deleted)s OR deleted_at IS NULL)
+                 AND (%(cursor)s::uuid IS NULL OR id > %(cursor)s)
+               ORDER BY id LIMIT %(limit)s""",
+            {
+                "include_deleted": include_deleted,
+                "cursor": UUID(cursor) if cursor else None,
+                "limit": limit + 1,
+            },
+            # Plan each page with its cursor so PostgreSQL can use an index range scan.
+            prepare=False,
         )
-        cur = await self._conn.execute(q, params)
         rows = await cur.fetchall()
         colls = [
             Collection(
@@ -92,21 +96,21 @@ class PostgresCollectionRepository:
         *,
         cursor: str | None = None,
         limit: int = 20,
-    ) -> tuple[list[Collection], str | None]:
+    ) -> tuple[builtins.list[Collection], str | None]:
         """List collections where subject has permission, with cursor pagination."""
-        conditions = ["c.deleted_at IS NULL", "p.subject = %s"]
-        _params: list[object] = [subject]
-        if cursor:
-            conditions.append("c.id > %s")
-            _params.append(UUID(cursor))
-        where = " AND ".join(conditions)
-        params = tuple(_params) + (limit + 1,)
-        q = (
-            "SELECT DISTINCT c.id, c.configuration_id, c.created_at, c.updated_at, c.deleted_at, c.name "
-            "FROM collection c JOIN permission p ON p.collection_id = c.id "
-            f"WHERE {where} ORDER BY c.id LIMIT %s"
+        cur = await self._conn.execute(
+            """SELECT DISTINCT c.id, c.configuration_id, c.created_at, c.updated_at, c.deleted_at, c.name
+               FROM collection c JOIN permission p ON p.collection_id = c.id
+               WHERE c.deleted_at IS NULL AND p.subject = %(subject)s
+                 AND (%(cursor)s::uuid IS NULL OR c.id > %(cursor)s)
+               ORDER BY c.id LIMIT %(limit)s""",
+            {
+                "subject": subject,
+                "cursor": UUID(cursor) if cursor else None,
+                "limit": limit + 1,
+            },
+            prepare=False,
         )
-        cur = await self._conn.execute(q, params)
         rows = await cur.fetchall()
         colls = [
             Collection(

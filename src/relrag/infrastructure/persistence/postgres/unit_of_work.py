@@ -6,12 +6,13 @@ from types import TracebackType
 from uuid import UUID
 
 from pgvector.psycopg import register_vector_async
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.ports.repositories.chunk_repository import ChunkIdentity
 from relrag.application.ports.unit_of_work import UnitOfWorkFactory
+from relrag.application.use_cases.document.file_chunks import FileProfile
 from relrag.application.use_cases.document.load_document import IndexSource, SourceConflict
 from relrag.config import get_settings
 from relrag.infrastructure.persistence.postgres.chunk_repository import (
@@ -27,7 +28,11 @@ from relrag.infrastructure.persistence.postgres.document_repository import (
     PostgresDocumentRepository,
 )
 from relrag.infrastructure.persistence.postgres.embedding_batches import SOURCE_SCOPE
-from relrag.infrastructure.persistence.postgres.index_state import record_index, reuse_query
+from relrag.infrastructure.persistence.postgres.index_state import (
+    file_profile,
+    record_index,
+    reuse_query,
+)
 from relrag.infrastructure.persistence.postgres.pack_repository import (
     PostgresPackRepository,
 )
@@ -106,6 +111,11 @@ class PostgresUnitOfWork:
             if not await pack.fetchone():
                 raise SourceConflict("Pack is no longer in the collection")
 
+    async def file_profile(self, file_id: UUID, *, lock: bool) -> FileProfile | None:
+        if self._conn is None:
+            raise RuntimeError("Chunk settings require an active transaction")
+        return await file_profile(self._conn, file_id, lock=lock)
+
     async def reusable_chunks(
         self, source: IndexSource, collection_id: UUID, document_prefix: str
     ) -> dict[str, UUID]:
@@ -117,8 +127,9 @@ class PostgresUnitOfWork:
             raise RuntimeError("Vector reuse requires an active transaction")
         query, params = reuse_query(source, collection_id)
         cursor = await self._conn.execute(
-            query + "SELECT c.content, c.id FROM verified v JOIN chunk c ON c.pack_id=v.pack_id "
-            "ORDER BY c.position DESC", params
+            sql.SQL("{}SELECT c.content, c.id FROM verified v JOIN chunk c ON c.pack_id=v.pack_id "
+                    "ORDER BY c.position DESC").format(query).as_string(),
+            params,
         )
         return dict(await cursor.fetchall())
 
@@ -131,7 +142,7 @@ class PostgresUnitOfWork:
         query, params = reuse_query(source, collection_id)
         # create_batch stamps mixed packs. Stamp an empty pack for a 100% hit.
         cursor = await self._conn.execute(
-            query + """, target_pack AS (
+            sql.SQL("""{}, target_pack AS (
                 UPDATE pack p SET embedding_space=%(space)s
                 WHERE p.id=%(target)s AND (p.embedding_space=%(space)s OR
                       NOT EXISTS (SELECT 1 FROM chunk ch WHERE ch.pack_id=p.id))
@@ -142,7 +153,7 @@ class PostgresUnitOfWork:
             FROM jsonb_to_recordset(%(copies)s) AS x(id uuid, content text, position int, source_location jsonb)
             JOIN chunk ch ON ch.id=x.id AND ch.content=x.content
             JOIN verified v ON v.pack_id=ch.pack_id
-            CROSS JOIN target_pack t""",
+            CROSS JOIN target_pack t""").format(query).as_string(),
             {**params, "target": pack_id, "copies": Jsonb([
                 {**item._asdict(), "id": str(item.id)} for item in copies
             ])},
@@ -158,13 +169,13 @@ class PostgresUnitOfWork:
         if self._conn is None:
             raise RuntimeError("Index publication requires an active transaction")
         cursor = await self._conn.execute(
-            f"""
+            sql.SQL("""
             UPDATE logical_file AS lf SET document_id=%s, state='ready',
                 extraction=NULL, preview=CASE WHEN %s THEN %s::bytea ELSE lf.preview END, updated_at=now()
             WHERE lf.id=%s AND lf.collection_id=%s
               AND (%s::text IS NULL OR lf.metadata->'OpenWebUI-Knowledge-Ids' ? %s
                    OR lf.metadata->>'OpenWebUI-Knowledge-Id'=%s)
-              AND (%s::bytea IS NULL OR {SOURCE_SCOPE}=%s::bytea)
+              AND (%s::bytea IS NULL OR {scope}=%s::bytea)
               AND (%s::text IS NULL OR lf.extraction->>'attempt'=%s)
               AND lf.source_version_id=%s AND lf.content_sha256=%s
               AND lf.deleted_at IS NULL AND lf.state=%s AND lf.document_id IS NOT DISTINCT FROM %s::uuid
@@ -175,7 +186,7 @@ class PostgresUnitOfWork:
                   WHERE newer.collection_id=lf.collection_id AND newer.domain=lf.domain
                     AND newer.external_ref_id=lf.external_ref_id AND newer.created_at > lf.created_at)
             RETURNING lf.id
-            """,
+            """).format(scope=SOURCE_SCOPE).as_string(),
             (document_id, reindex, source.preview, source.file_id, collection_id,
              source.knowledge_id, source.knowledge_id, source.knowledge_id,
              source.checkpoint_scope, source.checkpoint_scope,

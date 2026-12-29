@@ -44,4 +44,5 @@ class ChunkRepository(Protocol):
         collection_ids: list[UUID] | None = None,
         ef_search: int | None = None,
         timing: SearchTiming | None = None,
+        allow_managed: bool = False,
     ) -> list[dict[str, object]]: ...

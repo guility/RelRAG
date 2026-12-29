@@ -141,3 +141,25 @@ def test_chat_retry_replaces_only_stale_revision_of_same_attachment(api):
     assert "DELETE FROM private_chat_chunk" in delete.args[0]
     assert tuple(map(str, delete.args[1])) == ("alice", url.split("/")[-1])
     insert.assert_awaited_once()
+
+
+def test_retry_updates_old_private_index_after_enabling_vision(api, monkeypatch):
+    import base64
+    from unittest.mock import MagicMock
+
+    from relrag.infrastructure.document_parsers import ParseResult
+
+    client, conn, embeddings, url = api
+    body = {"filename": "slides.md", "content_base64": base64.b64encode(b"Original").decode()}
+    parsed = ParseResult("Slide 123", {})
+    parsed.image_source_hash = b"x" * 32
+    monkeypatch.setattr(
+        "relrag.interfaces.api.resources.private_chat_files.parse_file", lambda *_: parsed
+    )
+    conn.execute.return_value.fetchone.return_value = ("ready", None, b"old extraction")
+    conn.execute.return_value.rowcount = 1
+    conn.transaction = MagicMock()
+    conn.cursor = MagicMock()
+    conn.cursor.return_value.__aenter__.return_value.executemany = AsyncMock()
+    assert client.simulate_put(url, json=body).status_code == 200
+    embeddings.embed.assert_awaited_once_with(["Slide 123"])

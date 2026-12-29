@@ -177,7 +177,7 @@ async def test_source_delete_outbox_removes_hard_delete_tombstone():
     worker.s3 = s3
     worker.domain = SimpleNamespace(
         name="public",
-        collection_id=UUID("19f6144c-8113-46e6-9521-605e5c888769"),
+        collection_id=UUID("c97613e4-5130-42fe-a956-19f24696d510"),
     )
     worker.collection_id = worker.domain.collection_id
 

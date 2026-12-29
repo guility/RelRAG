@@ -5,7 +5,7 @@ import json
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -38,11 +38,17 @@ class Settings(BaseSettings):
 
     # OBO assertion verification for trusted integration adapters
     relrag_obo_hmac_secret: str = Field(default="", description="Shared HMAC key for adapter OBO JWTs")
+    relrag_require_passthrough: bool = Field(default=False, description="Require LiteLLM and a signed OBO identity")
     relrag_obo_audience: str = Field(default="relrag-search", description="Expected OBO JWT audience")
     relrag_obo_issuers: str = Field(
         default="relrag-obo/open-webui,relrag-obo/litellm",
         description="Comma-separated trusted OBO assertion issuers",
     )
+
+    # Image descriptions are opt-in. Never fall back to the public embedding endpoint.
+    vision_model: str = Field(default="", max_length=256)
+    vision_api_base: str = ""
+    vision_api_key: SecretStr = Field(default=SecretStr(""), repr=False)
 
     # Embedding API (OpenAI compatible)
     embedding_api_url: str = Field(
@@ -91,6 +97,11 @@ class Settings(BaseSettings):
                  self.embedding_dimensions, document_prefix)
         mode = "pinned" if self.embedding_model_revision or document_prefix else "legacy"
         return mode + ":" + hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+    @property
+    def parser_version(self) -> int | str:
+        """Keep legacy extraction and index fingerprints stable while vision is disabled."""
+        return f"vision-v3:{self.vision_model}" if self.vision_model else 1
 
     @property
     def embedding_space(self) -> str:

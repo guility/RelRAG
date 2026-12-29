@@ -1,6 +1,7 @@
 """Keep validated embedding batches private to a live S3 upload or refresh."""
 
 from alembic import op
+from psycopg import sql
 
 revision = "018"
 down_revision = "017"
@@ -26,31 +27,34 @@ def upgrade() -> None:
     """)
     op.execute("CREATE INDEX ix_batch_expiry ON s3_embedding_batch(expires_at)")
     for column in ("event_id", "reindex_id"):
-        op.execute(f"CREATE INDEX ix_batch_{column} ON s3_embedding_batch({column}) WHERE {column} IS NOT NULL")
+        op.execute(sql.SQL(
+            "CREATE INDEX {index} ON s3_embedding_batch({column}) WHERE {column} IS NOT NULL"
+        ).format(index=sql.Identifier(f"ix_batch_{column}"), column=sql.Identifier(column)).as_string())
 
     # Terminal transitions include exhausted retries, even if the original
     # worker was killed and cannot run cleanup. Pending retries keep progress.
     for table, column, condition in (
-        ("s3_event_inbox", "event_id", "NEW.state IN ('processed','failed')"),
-        ("s3_reindex_job", "reindex_id", "NEW.status IS NOT NULL"),
-        ("logical_file", "logical_id", """
+        ("s3_event_inbox", "event_id", sql.SQL("NEW.state IN ('processed','failed')")),
+        ("s3_reindex_job", "reindex_id", sql.SQL("NEW.status IS NOT NULL")),
+        ("logical_file", "logical_id", sql.SQL("""
             NEW.deleted_at IS NOT NULL OR NEW.metadata IS DISTINCT FROM OLD.metadata
             OR NEW.document_id IS DISTINCT FROM OLD.document_id
             OR NEW.content_sha256 IS DISTINCT FROM OLD.content_sha256
             OR NEW.source_version_id IS DISTINCT FROM OLD.source_version_id
-        """),
+        """)),
     ):
-        op.execute(f"""
-            CREATE FUNCTION purge_batches_{column}() RETURNS trigger LANGUAGE plpgsql AS $$
+        name = sql.Identifier(f"purge_batches_{column}")
+        op.execute(sql.SQL("""
+            CREATE FUNCTION {name}() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
                 DELETE FROM s3_embedding_batch WHERE {column}=NEW.id;
                 RETURN NEW;
             END; $$
-        """)
-        op.execute(f"""
-            CREATE TRIGGER purge_batches_{column} AFTER UPDATE ON {table}
-                FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION purge_batches_{column}()
-        """)
+        """).format(name=name, column=sql.Identifier(column)).as_string())
+        op.execute(sql.SQL("""
+            CREATE TRIGGER {name} AFTER UPDATE ON {table}
+                FOR EACH ROW WHEN ({condition}) EXECUTE FUNCTION {name}()
+        """).format(name=name, table=sql.Identifier(table), condition=condition).as_string())
 
 
 def downgrade() -> None:
@@ -59,6 +63,7 @@ def downgrade() -> None:
         ("s3_reindex_job", "reindex_id"),
         ("logical_file", "logical_id"),
     ):
-        op.execute(f"DROP TRIGGER purge_batches_{column} ON {table}")
-        op.execute(f"DROP FUNCTION purge_batches_{column}()")
+        name = sql.Identifier(f"purge_batches_{column}")
+        op.execute(sql.SQL("DROP TRIGGER {} ON {}").format(name, sql.Identifier(table)).as_string())
+        op.execute(sql.SQL("DROP FUNCTION {}()").format(name).as_string())
     op.execute("DROP TABLE s3_embedding_batch")

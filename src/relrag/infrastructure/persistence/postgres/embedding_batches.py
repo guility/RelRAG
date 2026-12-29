@@ -5,6 +5,7 @@ import json
 import struct
 from uuid import UUID
 
+from psycopg import sql
 from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.index_timing import transaction_time
@@ -12,30 +13,29 @@ from relrag.application.use_cases.document.load_document import IndexSource, Sou
 from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.config import get_settings
 from relrag.domain.entities import Configuration
-from relrag.infrastructure.s3_ingestion.extraction import PARSER_VERSION
 
 # Also checked by publication. No owner, KB, source key or content in the progress table.
-SOURCE_SCOPE = """sha256(convert_to(jsonb_build_array(
+SOURCE_SCOPE = sql.SQL("""sha256(convert_to(jsonb_build_array(
     lf.domain, lf.collection_id, lf.source_bucket, lf.source_key, lf.external_ref_id,
     lf.metadata, lf.source_version_id, lf.content_sha256, lf.document_id, lf.display_name,
     lf.blob_key
-)::text,'UTF8'))"""
+)::text,'UTF8'))""")
 
-_UPLOAD = """
+_UPLOAD = sql.SQL("""
     JOIN s3_event_inbox j ON j.domain=lf.domain AND j.bucket=lf.source_bucket
       AND j.object_path=lf.source_key AND j.state='processing'
       AND j.next_attempt_at>clock_timestamp()
       AND lf.state='pending' AND lf.document_id IS NULL
-"""
-_REFRESH = """
+""")
+_REFRESH = sql.SQL("""
     JOIN s3_reindex_job j ON j.logical_id=lf.id AND j.domain=lf.domain
       AND j.collection_id=lf.collection_id AND j.external_ref_id=lf.external_ref_id
       AND j.source_version_id=lf.source_version_id AND j.content_sha256=lf.content_sha256
       AND j.document_id=lf.document_id AND j.document_id=%(document)s
       AND j.knowledge_id=%(knowledge)s AND j.status IS NULL AND lf.state='ready'
       AND j.lease_until>clock_timestamp()
-"""
-_ACTIVE = """
+""")
+_ACTIVE = sql.SQL("""
     WHERE j.id=%(job)s AND j.claimed_at=%(claimed)s AND lf.id=%(file)s
       AND lf.collection_id=%(collection)s AND lf.source_version_id=%(version)s
       AND lf.content_sha256=%(digest)s AND lf.deleted_at IS NULL
@@ -51,7 +51,7 @@ _ACTIVE = """
       AND NOT EXISTS (SELECT 1 FROM s3_external_file_tombstone t
           WHERE t.external_ref_id=lf.external_ref_id AND t.domain=lf.domain AND t.collection_id=lf.collection_id)
     FOR SHARE OF j, lf
-"""
+""")
 
 
 class PostgresEmbeddingBatches:
@@ -86,25 +86,26 @@ class PostgresEmbeddingBatches:
         self._params.update(job=claim[0], claimed=claim[1], event=claim[0] if event else None,
                             refresh=None if event else claim[0])
         # Persist across a new lease on this exact job, never across jobs.
-        self._active = f"""WITH active AS MATERIALIZED (
-            SELECT {SOURCE_SCOPE} AS scope FROM logical_file lf
-            {_UPLOAD if event else _REFRESH} {_ACTIVE}
-        )"""
+        self._active = sql.SQL("""WITH active AS MATERIALIZED (
+            SELECT {scope} AS scope FROM logical_file lf
+            {job} {active}
+        )""").format(scope=SOURCE_SCOPE, job=_UPLOAD if event else _REFRESH, active=_ACTIVE)
         async with transaction_time("checkpoint_read"), self._pool.connection() as conn:
             cursor = await conn.execute(
-                self._active + """
+                sql.SQL("""{active}
                 SELECT a.scope,b.batch_start,b.input_hash,b.payload,b.checksum
                 FROM active a LEFT JOIN s3_embedding_batch b ON b.logical_id=%(file)s
                   AND b.event_id IS NOT DISTINCT FROM %(event)s::bigint
                   AND b.reindex_id IS NOT DISTINCT FROM %(refresh)s::bigint
-                  AND b.scope=a.scope AND b.expires_at>clock_timestamp()""", self._params,
+                  AND b.scope=a.scope AND b.expires_at>clock_timestamp()""").format(active=self._active).as_string(),
+                self._params,
             )
             rows = await cursor.fetchall()
         if not rows:
             return False
         self.scope = rows[0][0]
         self._saved = {i: (key, payload, checksum) for _, i, key, payload, checksum in rows if i is not None}
-        self._profile_key = (PARSER_VERSION, settings.embedding_space, self._profile,
+        self._profile_key = (settings.parser_version, settings.embedding_space, self._profile,
                              str(src.file_id), self.scope.hex(), event, claim[0])
         return True
 
@@ -130,7 +131,7 @@ class PostgresEmbeddingBatches:
         key = self._key(offset, texts)
         async with transaction_time("checkpoint_write"), self._pool.connection() as conn:
             cursor = await conn.execute(
-                self._active + """
+                sql.SQL("""{active}
                 INSERT INTO s3_embedding_batch
                     (logical_id,event_id,reindex_id,batch_start,scope,input_hash,payload,checksum,expires_at)
                 SELECT %(file)s,%(event)s,%(refresh)s,%(start)s,scope,%(input)s,%(payload)s,%(checksum)s,
@@ -138,7 +139,7 @@ class PostgresEmbeddingBatches:
                 FROM active WHERE scope=%(scope)s
                 ON CONFLICT (logical_id,event_id,reindex_id,batch_start) DO UPDATE
                   SET scope=EXCLUDED.scope,input_hash=EXCLUDED.input_hash,payload=EXCLUDED.payload,
-                      checksum=EXCLUDED.checksum,expires_at=EXCLUDED.expires_at""",
+                      checksum=EXCLUDED.checksum,expires_at=EXCLUDED.expires_at""").format(active=self._active).as_string(),
                 {**self._params, "start": offset, "scope": self.scope, "input": key,
                  "payload": payload, "checksum": hashlib.sha256(key + payload).digest()},
             )

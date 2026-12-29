@@ -9,6 +9,14 @@ RAG and full-text search framework around PostgreSQL 18 and pgvector.
 - Full-text search (tsvector)
 - Keycloak OIDC authorization
 - RBAC with configurable permissions
+- [Inline image descriptions via LiteLLM and source anchors](docs/file-chunking.md)
+- [Knowledge memberships, retention and restoration in Open WebUI](docs/knowledge-retention.md)
+
+## License
+
+Copyright © 2026 Зубков Андрей Викторович. Starting with version 0.2.0, RelRAG is available under [PolyForm Noncommercial 1.0.0](LICENSE).
+See the [required notice](NOTICE). For commercial use, obtain separate
+permission from the copyright holder. Earlier GPLv3 copies keep their license.
 
 ## Quick Start
 
@@ -30,13 +38,15 @@ bash scripts/test_rag_api.sh   # Linux/macOS (requires jq)
 
 Для семантического поиска скопируйте `.env.example` в `.env`. В локальном файле задайте `EMBEDDING_PROVIDER=openai`, `EMBEDDING_API_URL` (базовый URL совместимого API), `EMBEDDING_API_KEY`, `EMBEDDING_MODEL` и `EMBEDDING_DIMENSIONS`. Укажите фактическую размерность вектора модели. Поддерживаются 1024, 1536 и 2048. При смене модели для уже загруженных документов следуйте [инструкции по переиндексации](docs/embedding-space.md).
 
-При запуске без Docker API читает `.env` напрямую. Для передачи локальных настроек в контейнер создайте рядом с `docker-compose.yml` файл `docker-compose.override.yml` и повторите `docker compose up -d --wait`.
+Compose 2.24 и новее читает локальный `.env` поверх примера. При запуске без Docker задайте те же параметры в окружении API и воркера.
 
-```yaml
-services:
-  relrag-api:
-    env_file: .env
-```
+### Интеграция с Open WebUI
+
+Примените `uv run alembic upgrade head` до запуска. Для S3 нужны два отдельных бакета с версионированием и существующая поисковая коллекция. Задайте параметры домена с префиксом `RELRAG_PUBLIC_` или `RELRAG_CONFIDENTIAL_`. Используйте суффиксы `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `INGRESS_BUCKET`, `BLOB_BUCKET`, `COLLECTION_ID` и `DEDUP_SECRET`. Передавайте секреты через окружение. У каждого домена должны быть собственные бакеты и ключи.
+
+Для локальной проверки установите `RELRAG_S3_POLL_INTERVAL_SECONDS=5` и отдельно запустите `uv run python -m relrag.infrastructure.s3_ingestion.app`. Без этого интервала воркер читает события через `RELRAG_S3_KAFKA_BOOTSTRAP`. Он также обрабатывает очередь удаления. В Compose для разработчика воркер и S3 не запускаются автоматически.
+
+Для делегирования прав настройте `RELRAG_OBO_HMAC_SECRET` отдельно от ключа дедупликации. Оба секрета должны содержать не менее 32 случайных байт. При работе только за шлюзом включите `RELRAG_REQUIRE_PASSTHROUGH=true`. Для Vision укажите `VISION_MODEL`, `VISION_API_BASE` и `VISION_API_KEY` на API и воркере. Без модели обработка изображений не отправляет запросы в LiteLLM.
 
 ### Передача эмбеддингов
 

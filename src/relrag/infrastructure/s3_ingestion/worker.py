@@ -9,23 +9,36 @@ import os
 from collections import defaultdict
 from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
+from functools import partial
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import boto3
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
+from psycopg.sql import SQL
 from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.dto.document_dto import DocumentCreateInput
 from relrag.application.index_timing import indexing_operation, measure
 from relrag.application.use_cases.document.load_document import IndexSource, LoadDocumentUseCase
+from relrag.config import get_settings
 from relrag.domain.value_objects import PropertyType
 from relrag.infrastructure.document_parsers.registry import parse_file
+from relrag.infrastructure.persistence.postgres.bulk import build_indexes
+from relrag.infrastructure.s3_ingestion import hints
 from relrag.infrastructure.s3_ingestion.config import S3DomainConfig
-from relrag.infrastructure.s3_ingestion.extraction import PARSER_VERSION, lock_blob, restore, stage
+from relrag.infrastructure.s3_ingestion.extraction import lock_blob, restore, stage
+from relrag.infrastructure.s3_ingestion.knowledge_trash import expire_files
+from relrag.infrastructure.s3_ingestion.polling import poll_interval, poll_versions
 from relrag.infrastructure.s3_ingestion.reindex import process_refresh
 from relrag.infrastructure.s3_ingestion.reindex_lease import ACTIVE_EVENT, EventClaim, while_claimed
+from relrag.infrastructure.s3_ingestion.write_buffer import (
+    DiskBuffer,
+    PublicationWindow,
+    scoped_upload,
+)
 
 log = logging.getLogger(__name__)
 WORKER_SUBJECT = "relrag-s3-ingestion-worker"
@@ -64,6 +77,10 @@ async def _finish_blob_io(operation: Coroutine[Any, Any, Any]) -> None:
 class S3IngestionWorker:
     """Consume durable inbox rows for one physical S3 domain."""
 
+    poll_interval: int | None = None
+    write_buffer: DiskBuffer | None = None
+    bulk_enabled = False
+
     def __init__(
         self,
         pool: AsyncConnectionPool,
@@ -76,23 +93,75 @@ class S3IngestionWorker:
         self.load_document = load_document
         self.collection_id = UUID(domain.collection_id)
         self.reconcile_interval = int(os.getenv("RELRAG_S3_RECONCILE_INTERVAL_SECONDS", "3600"))
+        self.poll_interval = poll_interval()
+        knowledge = os.getenv("RELRAG_BUFFERED_KNOWLEDGE_ID")
+        if knowledge and domain.name == "public" and self.poll_interval is not None:
+            settings = get_settings()
+            self.wake = asyncio.Event()
+            self.bulk_enabled = os.getenv("RELRAG_CLINICAL_BULK") == "1"
+            self.write_buffer = DiskBuffer(
+                Path("/var/lib/relrag/write-buffer"), str(UUID(knowledge)),
+                settings.embedding_space, settings.embedding_dimensions,
+            )
 
     async def run(self) -> None:
         await asyncio.to_thread(self._verify_buckets)
         await self._ensure_worker_permission()
         # A large refresh must not stall regular uploads, restores or deletions.
         async with asyncio.TaskGroup() as tasks:
+            if self.poll_interval is not None:
+                tasks.create_task(poll_versions(self, self.poll_interval))
+            if self.bulk_enabled:
+                tasks.create_task(hints.listen(self))
+                tasks.create_task(self._bulk_loop())
+                tasks.create_task(build_indexes(self.pool))
             tasks.create_task(self._refresh_loop())
             tasks.create_task(self._consume_events())
 
+    async def _bulk_loop(self) -> None:
+        while True:
+            self.wake.clear()
+            events = await self._claim_events(limit=4, bulk=True)
+            if not events:
+                try:
+                    async with asyncio.timeout(1):
+                        await self.wake.wait()
+                    await asyncio.sleep(0.08)
+                except TimeoutError:
+                    pass
+                continue
+            token = hints.active.set(True)
+            try:
+                async with asyncio.TaskGroup() as group:
+                    for event in events:
+                        group.create_task(self._run_claimed(event))
+            finally:
+                hints.active.reset(token)
+
     async def _refresh_loop(self) -> None:
         while True:
-            await process_refresh(self, WORKER_SUBJECT)
-            await asyncio.sleep(0.5)
+            if not await process_refresh(self, WORKER_SUBJECT):
+                await asyncio.sleep(0.5)
 
     async def _consume_events(self) -> None:
+        async with asyncio.TaskGroup() as group:
+            await self._dispatch_events(group)
+
+    async def _run_claimed(self, event: dict[str, Any]) -> None:
+        await while_claimed(self.pool, event["claim"], self._handle_event(event))
+
+    async def _dispatch_events(self, group: asyncio.TaskGroup) -> None:
+        window = PublicationWindow()
         reconciliation = asyncio.create_task(self._reconciliation_loop())
+        loop = asyncio.get_running_loop()
+        next_expiry = 0.0
         while True:
+            if loop.time() >= next_expiry:
+                next_expiry = loop.time() + 30
+                try:
+                    await expire_files(self.pool, self.domain.name)
+                except Exception:
+                    log.exception("Could not expire retained knowledge files")
             await self._process_source_delete_outbox()
             await self._process_blob_delete_outbox()
             events = await self._claim_events(limit=1)
@@ -100,7 +169,10 @@ class S3IngestionWorker:
                 await asyncio.sleep(0.5)
                 continue
             for event in events:
-                await while_claimed(self.pool, event["claim"], self._handle_event(event))
+                if self.write_buffer:
+                    await window.dispatch(group, event["object_path"], partial(self._run_claimed, event))
+                else:
+                    await self._run_claimed(event)
             if reconciliation.done():
                 error = reconciliation.exception()
                 if error:
@@ -144,7 +216,7 @@ class S3IngestionWorker:
                     (uuid4(), self.collection_id, WORKER_SUBJECT, datetime.now(UTC), WORKER_SUBJECT),
                 )
 
-    async def _claim_events(self, limit: int) -> list[dict[str, Any]]:
+    async def _claim_events(self, limit: int, *, bulk: bool = False) -> list[dict[str, Any]]:
         # One statement claims due work and retires abandoned final attempts,
         # including pending rows left behind by older workers. Only legacy
         # processing rows lack a deadline and retain the old 30-minute grace.
@@ -153,7 +225,7 @@ class S3IngestionWorker:
                 """
                 WITH due AS (
                     SELECT id, attempts >= %s AS exhausted FROM s3_event_inbox
-                    WHERE domain = %s AND (
+                    WHERE domain = %s AND (NOT %s OR bulk=%s) AND (
                         (state = 'pending' AND (
                             next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp()))
                         OR (state = 'processing' AND COALESCE(
@@ -175,7 +247,7 @@ class S3IngestionWorker:
                 RETURNING e.id, e.bucket, e.object_path, e.source_version_id, e.event_type,
                           e.is_directory, e.attempts, e.claimed_at, e.state, e.received_at
                 """,
-                (MAX_ATTEMPTS, self.domain.name, limit),
+                (MAX_ATTEMPTS, self.domain.name, self.bulk_enabled, bulk, limit),
             )
             return [
                 {
@@ -195,8 +267,10 @@ class S3IngestionWorker:
     async def _finish_event(self, claim: EventClaim) -> None:
         async with self.pool.connection() as conn:
             await conn.execute(
-                "UPDATE s3_event_inbox SET state = 'processed', processed_at = clock_timestamp(), "
-                f"last_error = NULL, next_attempt_at = NULL WHERE {ACTIVE_EVENT}",
+                SQL(
+                    "UPDATE s3_event_inbox SET state = 'processed', processed_at = clock_timestamp(), "
+                    "last_error = NULL, next_attempt_at = NULL WHERE {}"
+                ).format(ACTIVE_EVENT).as_string(),
                 tuple(claim),
             )
 
@@ -208,8 +282,10 @@ class S3IngestionWorker:
             next_attempt_at = datetime.now(UTC) + timedelta(seconds=delay)
         async with self.pool.connection() as conn:
             await conn.execute(
-                "UPDATE s3_event_inbox SET state = %s, last_error = %s, "
-                f"next_attempt_at = %s WHERE {ACTIVE_EVENT}",
+                SQL(
+                    "UPDATE s3_event_inbox SET state = %s, last_error = %s, "
+                    "next_attempt_at = %s WHERE {}"
+                ).format(ACTIVE_EVENT).as_string(),
                 (state, message[:4000], next_attempt_at, *claim),
             )
 
@@ -232,7 +308,12 @@ class S3IngestionWorker:
                 await self._sync_prefix(event["bucket"], key, exact_key=key, claim=event["claim"])
             return
 
-        await self._sync_prefix(event["bucket"], key, exact_key=key, claim=event["claim"])
+        # A polled version owns its own retry deadline, even when a newer
+        # version of the same key is ready to run.
+        version = event["source_version_id"] if self.poll_interval is not None else None
+        await self._sync_prefix(
+            event["bucket"], key, exact_key=key, claim=event["claim"], version_id=version
+        )
 
     async def _reconciliation_loop(self) -> None:
         while True:
@@ -243,6 +324,8 @@ class S3IngestionWorker:
                            WHERE b.logical_id=lf.id AND lf.domain=%s AND b.expires_at<=now()""",
                         (self.domain.name,),
                     )
+                if self.write_buffer:
+                    await asyncio.to_thread(self.write_buffer.sweep)
                 await self._reconcile_full_pass()
             except Exception:
                 log.exception("S3 reconciliation failed domain=%s", self.domain.name)
@@ -272,6 +355,10 @@ class S3IngestionWorker:
             for version in versions:
                 key = version["Key"]
                 touched_keys.add(key)
+                if self.poll_interval is not None:
+                    # The poller queues versions with a lease. Never race that
+                    # queue by starting an unclaimed upload during reconciliation.
+                    continue
                 # Do not bypass an inbox retry deadline or race an active upload.
                 async with self.pool.connection() as conn:
                     inbox = await conn.execute(
@@ -438,7 +525,8 @@ class S3IngestionWorker:
             )
 
     async def _sync_prefix(
-        self, bucket: str, prefix: str, exact_key: str | None, *, claim: EventClaim
+        self, bucket: str, prefix: str, exact_key: str | None, *, claim: EventClaim,
+        version_id: str | None = None,
     ) -> None:
         versions: dict[str, list[dict[str, Any]]] = defaultdict(list)
         markers: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -471,6 +559,8 @@ class S3IngestionWorker:
         all_keys = set(versions) | set(markers)
         for object_key in sorted(all_keys):
             for version in versions.get(object_key, []):
+                if version_id is not None and str(version.get("VersionId", "null")) != version_id:
+                    continue
                 await self._ingest_version(bucket, object_key, version, claim=claim)
 
             latest_delete_marker = any(
@@ -541,7 +631,7 @@ class S3IngestionWorker:
                     "SELECT extraction, preview FROM logical_file WHERE id=%s AND content_sha256=%s",
                     (existing["id"], sha256))
                 row = await cursor.fetchone()
-                if row and row[0] and row[0].get("version") == PARSER_VERSION:
+                if row and row[0] and row[0].get("version") == get_settings().parser_version:
                     parsed = restore(*row)
         if parsed is None:
             with measure("parse"):
@@ -584,13 +674,20 @@ class S3IngestionWorker:
         # A replay or reconciliation can restage this version. Only the attempt
         # that produced the current extraction may publish it or mark it failed.
         try:
-            await self.load_document.execute(
-                WORKER_SUBJECT,
-                DocumentCreateInput(
-                    collection_id=self.collection_id, content=parsed.text,
-                    properties=props, source_hash=dedup_digest, source_segments=parsed.source_segments),
-                source=IndexSource(staged, version_id, sha256, ingest_claim=claim, ingest_attempt=attempt),
-            )
+            async with scoped_upload(
+                self.write_buffer, bulk=hints.active.get(), domain=self.domain.name, event_id=claim.id if claim else None,
+                knowledge=s3_metadata.get("OpenWebUI-Knowledge-Id"), reference=external_ref_id,
+                name=filename, version=version_id, digest=sha256, owner=s3_metadata.get("OpenWebUI-User-Id"),
+            ) as scope:
+                await self.load_document.execute(
+                    WORKER_SUBJECT,
+                    DocumentCreateInput(
+                        collection_id=self.collection_id, content=parsed.text,
+                        properties=props, source_hash=dedup_digest, source_segments=parsed.source_segments),
+                    source=IndexSource(staged, version_id, sha256, knowledge_id=scope, managed=bool(external_ref_id),
+                                       bulk=hints.active.get() and bool(scope),
+                                       ingest_claim=claim, ingest_attempt=attempt),
+                )
         except Exception:
             async with self.pool.connection() as conn, conn.transaction():
                 await conn.execute(

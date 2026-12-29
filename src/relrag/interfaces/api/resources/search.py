@@ -11,6 +11,7 @@ from relrag.application.use_cases.search.hybrid_search import (
     HybridSearchUseCase,
 )
 from relrag.domain.exceptions import PermissionDenied
+from relrag.interfaces.api.errors import forbidden
 from relrag.interfaces.api.middleware.auth import RequestUser
 
 
@@ -65,6 +66,9 @@ def parse_search_filters(filters: object) -> tuple[dict[str, object] | None, str
     for key, raw in filters.items():
         if not key.strip():
             raise ValueError("filter keys must not be empty")
+        scoped_id = key == "knowledge_id" or (
+            key == "external_ref_id" and "knowledge_id" in filters
+        )
         spec = raw if isinstance(raw, dict) else {"eq": raw}
         if spec.keys() == {"eq"}:
             values = [spec["eq"]]
@@ -72,18 +76,34 @@ def parse_search_filters(filters: object) -> tuple[dict[str, object] | None, str
             values = spec["one_of"]
             if not isinstance(values, list) or not values:
                 raise ValueError("one_of filter requires a non-empty array")
-        elif key != "knowledge_id" and spec and spec.keys() <= {"gte", "lte"}:
+        elif not scoped_id and spec and spec.keys() <= {"gte", "lte"}:
             values = list(spec.values())
         else:
             raise ValueError("unsupported filter or combination of filter operators")
-        if key == "knowledge_id":
+        if scoped_id:
             if not all(isinstance(item, str) and item.strip() for item in values):
-                raise ValueError("knowledge_id filter requires non-empty strings")
-            if len(values) == 1:
+                raise ValueError(f"{key} filter requires non-empty strings")
+            if key == "knowledge_id" and len(values) == 1:
                 knowledge_id = values[0]
         elif not all(isinstance(item, (str, int, float)) for item in values):
             raise ValueError("filter values must be strings, numbers or booleans")
     return filters, knowledge_id
+
+
+def authorize_managed_search(
+    user: RequestUser, filters: dict[str, object] | None, knowledge_id: str | None
+) -> bool:
+    """Client filters can narrow a delegated read, never grant it."""
+    target = getattr(user, "read_target", None)
+    if target is None:
+        return False
+    if not knowledge_id or target.knowledge_id != knowledge_id:
+        raise forbidden()
+    if target.file_id:
+        ref = (filters or {}).get("external_ref_id")
+        if ref not in (target.file_id, {"eq": target.file_id}, {"one_of": [target.file_id]}):
+            raise forbidden()
+    return True
 
 
 class SearchResource:
@@ -169,6 +189,7 @@ class SearchResource:
                     trigram_weight=trigram_weight,
                     limit=limit,
                     filters=filters,
+                    allow_managed=authorize_managed_search(user, filters, requested_knowledge_id),
                     candidate_limit=candidate_limit,
                     fusion=fusion,
                     retrieval_mode=retrieval_mode,
@@ -211,5 +232,4 @@ class SearchResource:
             resp.status = falcon.HTTP_400
             resp.media = {"error": "Invalid or expired benchmark embedding"}
         except PermissionDenied:
-            resp.status = falcon.HTTP_403
-            resp.media = {"error": "Permission denied"}
+            raise forbidden() from None

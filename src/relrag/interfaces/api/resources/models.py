@@ -1,10 +1,9 @@
 """Models API - list available embedding models from embedding API."""
 
-import json
 import ssl
-from urllib.request import Request, urlopen
 
 import falcon.asgi
+import httpx
 
 from relrag.application.use_cases.embedding_validation import SUPPORTED_HNSW_DIMENSIONS
 from relrag.config import get_settings
@@ -28,18 +27,20 @@ def _fetch_models_sync(settings) -> list[dict]:
     if settings.embedding_api_key:
         headers["Authorization"] = f"Bearer {settings.embedding_api_key}"
     try:
-        req = Request(url, headers=headers)
-        with urlopen(req, timeout=10, context=ssl.create_default_context()) as r:
-            data = json.loads(r.read().decode())
-            for m in data.get("data", []):
-                mid = m.get("id", "")
-                if "embed" in mid.lower():
-                    dim = int(m.get("dimensions") or DEFAULT_MODEL_DIMENSIONS.get(mid, 1536))
-                    if dim not in SUPPORTED_HNSW_DIMENSIONS:
-                        continue
-                    models.append({"id": mid, "dimensions": dim})
-    except Exception:
-        pass
+        response = httpx.get(
+            url, headers=headers, timeout=10, verify=ssl.create_default_context(),
+            follow_redirects=False,
+        )
+        response.raise_for_status()
+        for m in response.json().get("data", []):
+            mid = m.get("id", "")
+            if "embed" in mid.lower():
+                dim = int(m.get("dimensions") or DEFAULT_MODEL_DIMENSIONS.get(mid, 1536))
+                if dim not in SUPPORTED_HNSW_DIMENSIONS:
+                    continue
+                models.append({"id": mid, "dimensions": dim})
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        return []
     return models
 
 

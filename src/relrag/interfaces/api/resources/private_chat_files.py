@@ -26,10 +26,12 @@ from relrag.application.use_cases.document.source_locations import (
 )
 from relrag.application.use_cases.embedding_validation import validate_embedding_batch
 from relrag.config import Settings, get_settings
+from relrag.domain.exceptions import VisionUnavailable
 from relrag.domain.value_objects import ChunkingStrategy
 from relrag.infrastructure.document_parsers.base import ParseResult
 from relrag.infrastructure.document_parsers.registry import parse_file
 from relrag.infrastructure.embedding.openai_provider import EmbeddingsUnavailable
+from relrag.interfaces.api.errors import unavailable
 from relrag.interfaces.api.resources.private_memories import private_owner
 
 MAX_BYTES = int(os.getenv("RELRAG_S3_MAX_OBJECT_MB", "100")) * 1024 * 1024
@@ -122,6 +124,8 @@ class PrivateChatFiles:
         digest = hashlib.sha256(data).digest()
         try:
             parsed, chunks, anchors = await asyncio.to_thread(self._extract, data, name)
+        except VisionUnavailable as exc:
+            raise unavailable(str(exc)) from None
         except (ValueError, UnicodeError, OSError) as exc:
             raise falcon.HTTPUnprocessableEntity(description="Unable to parse document") from exc
 
@@ -134,15 +138,22 @@ class PrivateChatFiles:
                    VALUES (%s,%s,%s,%s,%s,'pending')
                    ON CONFLICT (owner_sub,file_id) DO UPDATE SET state=
                      CASE WHEN f.state='ready' THEN 'ready' ELSE 'pending' END
-                   WHERE f.digest=EXCLUDED.digest RETURNING state,embedding_space""",
-                    (owner, file_id, digest, parsed.text, parsed.preview),
+                   WHERE f.digest=EXCLUDED.digest
+                   RETURNING state,embedding_space,
+                             CASE WHEN %s THEN sha256(convert_to(content,'UTF8')) END""",
+                    (owner, file_id, digest, parsed.text, parsed.preview, parsed.image_source_hash is not None),
                 )
             ).fetchone()
         if not row:
             raise falcon.HTTPConflict(description="Attachment changed")
         # Publish a replacement only after successful embedding. Preserve the
         # previous revision and its preview if preparation fails or the owner changes.
-        if row[0] != "ready" or not self._compatible(row[1]):
+        # A ready attachment may have been indexed without images or with an older model.
+        changed = (
+            parsed.image_source_hash is not None
+            and row[2] != hashlib.sha256(parsed.text.encode()).digest()
+        )
+        if row[0] != "ready" or not self._compatible(row[1]) or changed:
             try:
                 vectors = await self._embed([self._profile.embedding_document_prefix + t for t in chunks])
                 async with self.pool.connection() as conn, conn.transaction():

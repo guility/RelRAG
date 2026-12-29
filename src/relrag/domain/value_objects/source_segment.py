@@ -10,6 +10,7 @@ class SourceSegment:
     start: int
     end: int
     location: dict[str, object]
+    heading: int | None = None
 
     def __post_init__(self) -> None:
         if self.start < 0 or self.end <= self.start:

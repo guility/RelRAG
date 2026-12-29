@@ -20,6 +20,7 @@ from relrag.application.ports.repositories.property_repository import (
     PropertyRepository,
 )
 from relrag.application.ports.repositories.role_repository import RoleRepository
+from relrag.application.use_cases.document.file_chunks import FileProfile
 
 if TYPE_CHECKING:
     from relrag.application.use_cases.document.load_document import IndexSource
@@ -55,6 +56,8 @@ class UnitOfWork(Protocol):
     async def lock_index_target(
         self, collection_id: UUID, source_hash: bytes, pack_id: UUID | None
     ) -> None: ...
+
+    async def file_profile(self, file_id: UUID, *, lock: bool) -> FileProfile | None: ...
 
     async def reusable_chunks(
         self, source: "IndexSource", collection_id: UUID, document_prefix: str

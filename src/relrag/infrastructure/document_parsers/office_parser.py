@@ -9,6 +9,7 @@ from relrag.domain.value_objects import PropertyType
 from relrag.infrastructure.document_parsers.base import ParseResult
 from relrag.infrastructure.document_parsers.docx_parser import parse_docx
 from relrag.infrastructure.document_parsers.metadata_keys import normalize_value_for_storage
+from relrag.infrastructure.document_parsers.vision import ImageReader
 from relrag.infrastructure.document_parsers.xlsx_parser import parse_xlsx
 
 
@@ -70,15 +71,15 @@ def _set_source_properties(
     return result
 
 
-def parse_doc(data: bytes, filename: str | None = None) -> ParseResult:
+def parse_doc(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Convert a legacy .doc file to temporary .docx and extract its text."""
     converted = _convert_with_libreoffice(data, "doc", "docx")
-    result = _set_source_properties(parse_docx(converted), filename, "doc")
+    result = _set_source_properties(parse_docx(converted, images=images), filename, "doc")
     result.preview = converted
     return result
 
 
-def parse_xls(data: bytes, filename: str | None = None) -> ParseResult:
+def parse_xls(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Convert a legacy .xls file to temporary .xlsx and extract its cells."""
     converted = _convert_with_libreoffice(data, "xls", "xlsx")
-    return _set_source_properties(parse_xlsx(converted), filename, "xls")
+    return _set_source_properties(parse_xlsx(converted, images=images), filename, "xls")

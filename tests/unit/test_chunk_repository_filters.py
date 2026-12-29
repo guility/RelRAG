@@ -13,6 +13,21 @@ class TestBuildPropertyFilterConditions:
         assert conditions == []
         assert params == []
 
+    def test_membership_is_a_single_null_safe_predicate_before_file_filter(self) -> None:
+        conditions, params = _build_property_filter_conditions(
+            {"knowledge_id": {"one_of": ["a", "b"]}, "external_ref_id": {"eq": "file"}}, []
+        )
+        # A bare OR estimates ~1.5% matches even for a KB containing 95% of the packs.
+        # The resulting nested loop evaluates full-text search on every passage.
+        assert len(conditions) == 1
+        assert (
+            "COALESCE((lf.metadata->'OpenWebUI-Knowledge-Ids' ?| %s "
+            "OR lf.metadata->>'OpenWebUI-Knowledge-Id' = ANY(%s)), false) "
+            "AND lf.external_ref_id = ANY(%s)"
+        ) in conditions[0]
+        assert "s3_external_file_tombstone" in conditions[0]
+        assert params == [[], ["a", "b"], ["a", "b"], ["file"]]
+
     def test_none_spec_skipped(self) -> None:
         conditions, params = _build_property_filter_conditions({"key": None})
         assert conditions == []

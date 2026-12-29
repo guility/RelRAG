@@ -8,6 +8,7 @@ from typing import Any, NamedTuple
 from uuid import UUID
 
 import psycopg
+from psycopg.sql import SQL
 from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.use_cases.document.load_document import SourceConflict
@@ -18,8 +19,9 @@ MAX_ATTEMPTS = 3
 
 # For processing inbox rows, next_attempt_at is the earliest time another
 # worker may claim the event. Keep claimed_at immutable for the entire attempt.
-ACTIVE_EVENT = """id=%s AND claimed_at=%s AND state='processing'
-                  AND next_attempt_at > clock_timestamp()"""
+ACTIVE_EVENT = SQL(
+    "id=%s AND claimed_at=%s AND state='processing' AND next_attempt_at > clock_timestamp()"
+)
 
 
 class EventClaim(NamedTuple):
@@ -28,8 +30,10 @@ class EventClaim(NamedTuple):
 
     async def renew(self, conn: psycopg.AsyncConnection) -> bool:
         cursor = await conn.execute(
-            f"""UPDATE s3_event_inbox SET next_attempt_at=clock_timestamp() + interval '60 seconds'
-                WHERE {ACTIVE_EVENT} RETURNING id""",
+            SQL(
+                "UPDATE s3_event_inbox SET next_attempt_at=clock_timestamp() + interval '60 seconds' "
+                "WHERE {} RETURNING id"
+            ).format(ACTIVE_EVENT).as_string(),
             tuple(self),
         )
         return bool(await cursor.fetchone())

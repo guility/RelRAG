@@ -7,27 +7,27 @@ from relrag.infrastructure.document_parsers.registry import parse_file, supporte
 
 HTML_SLIDE = """<!doctype html>
 <html lang="ru">
-  <head><title>Астрономия — учебный слайд</title><style>.hidden { color: red }</style></head>
+  <head><title>ИИ — ответный слайд</title><style>.hidden { color: red }</style></head>
   <body>
-    <h1>Наблюдения за Луной с телескопом Luna</h1>
-    <p>Программа вечера — кратеры &amp; лунные моря.</p>
-    <ul><li>Увеличение &times;20–&times;60.</li></ul>
-    <img alt="Карта видимой стороны Луны">
+    <h1>Тезисы Deck верны как факты, но это не проблемы</h1>
+    <p>Первый год — фундамент &amp; базовые сервисы.</p>
+    <ul><li>Нагрузка &times;8–&times;12 от плана.</li></ul>
+    <img alt="Слайд о запросе к УК">
     <script>this should not be searchable</script>
   </body>
 </html>""".encode()
 
 
 def test_html_slide_extracts_visible_text_and_file_properties() -> None:
-    result = parse_html(HTML_SLIDE, "Слайд - наблюдения за Луной.html")
+    result = parse_html(HTML_SLIDE, "Слайд ИИ - ответный.html")
 
-    assert "Наблюдения за Луной с телескопом Luna" in result.text
-    assert "Программа вечера — кратеры & лунные моря." in result.text
-    assert "Увеличение ×20–×60." in result.text
-    assert "Карта видимой стороны Луны" in result.text
+    assert "Тезисы Deck верны как факты" in result.text
+    assert "Первый год — фундамент & базовые сервисы." in result.text
+    assert "Нагрузка ×8–×12 от плана." in result.text
+    assert "Слайд о запросе к УК" in result.text
     assert "this should not be searchable" not in result.text
     assert ".hidden" not in result.text
-    assert result.properties["source_file_name"][0] == "Слайд - наблюдения за Луной.html"
+    assert result.properties["source_file_name"][0] == "Слайд ИИ - ответный.html"
     assert result.properties["source_file_type"][0] == "html"
 
 
@@ -35,13 +35,13 @@ def test_html_slide_extracts_visible_text_and_file_properties() -> None:
 def test_registry_selects_html_by_filename(filename: str) -> None:
     result = parse_file(HTML_SLIDE, filename=filename)
 
-    assert "Наблюдения за Луной с телескопом Luna" in result.text
+    assert "Тезисы Deck верны как факты" in result.text
 
 
 def test_registry_selects_html_by_mime_type() -> None:
     result = parse_file(HTML_SLIDE, content_type="text/html; charset=utf-8")
 
-    assert "Наблюдения за Луной с телескопом Luna" in result.text
+    assert "Тезисы Deck верны как факты" in result.text
 
 
 def test_supported_extensions_contains_html_variants() -> None:

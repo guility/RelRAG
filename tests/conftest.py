@@ -35,7 +35,7 @@ class FakeDocumentRepository:
         self._by_hash: dict[bytes, Document] = {}
 
     async def get_by_id(
-        self, document_id: UUID, include_deleted: bool = False
+        self, document_id: UUID, include_deleted: bool = False, *, public_collection: UUID | None = None
     ) -> Document | None:
         doc = self._by_id.get(document_id)
         if not doc or (not include_deleted and doc.deleted_at):
@@ -216,6 +216,7 @@ class FakeChunkRepository:
         collection_ids: list[UUID] | None = None,
         ef_search: int | None = None,
         timing: SearchTiming | None = None,
+        allow_managed: bool = False,
     ) -> list[dict]:
         return self._search_results[:limit]
 

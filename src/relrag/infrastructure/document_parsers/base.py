@@ -29,7 +29,8 @@ def join_source_parts(
 class ParseResult:
     """Result of parsing a file: extracted text and normalized properties."""
 
-    __slots__ = ("text", "properties", "source_segments", "preview")
+    __slots__ = ("text", "properties", "source_segments", "preview", "heading_levels",
+                 "image_source_hash", "block_locations")
 
     def __init__(
         self,
@@ -38,6 +39,9 @@ class ParseResult:
         source_segments: list[SourceSegment] | None = None,
     ) -> None:
         self.preview: bytes | None = None
+        self.image_source_hash: bytes | None = None
+        self.heading_levels: dict[int, int] = {}
+        self.block_locations: dict[int, dict[str, object]] = {}
         self.text = text
         self.properties = properties
         self.source_segments = source_segments or []

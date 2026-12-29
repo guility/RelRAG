@@ -20,6 +20,7 @@ from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
 from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
 from relrag.infrastructure.persistence.postgres.connection import create_pool
+from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.infrastructure.persistence.postgres.unit_of_work import (
     create_uow_factory,
 )
@@ -27,6 +28,7 @@ from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.middleware.cors import CORSMiddleware
 from relrag.interfaces.api.middleware.passthrough import PassthroughResponse
 from relrag.interfaces.api.middleware.pool_lifespan import PoolLifespanMiddleware
+from relrag.interfaces.api.resources.chunk_settings import ChunkSettingsResource
 from relrag.interfaces.api.resources.collections import CollectionResource, CollectionsResource
 from relrag.interfaces.api.resources.configurations import ConfigurationsResource
 from relrag.interfaces.api.resources.documents import (
@@ -134,7 +136,7 @@ def create_relrag_app():
     models_resource = ModelsResource()
     search_resource = SearchResource(hybrid_search)
     vector_store_search_resource = VectorStoreSearchResource(hybrid_search)
-    s3_file_resource = S3FileResource(pool, permission_checker)
+    s3_file_resource = S3FileResource(pool, permission_checker, read_file)
     private_memories = PrivateMemoriesResource(pool, settings=settings)
     chat_files = PrivateChatFiles(
         pool,
@@ -158,6 +160,7 @@ def create_relrag_app():
             AuthMiddleware(
                 keycloak,
                 obo_secret=settings.relrag_obo_hmac_secret,
+                require_passthrough=settings.relrag_require_passthrough,
                 obo_audience=settings.relrag_obo_audience,
                 obo_issuers={
                     issuer.strip()
@@ -217,6 +220,11 @@ def create_relrag_app():
     app.add_route("/v1/external/chat-files/{file_id:uuid}", chat_files)
     app.add_route("/v1/external/chat-files/{file_id:uuid}/search", chat_files, suffix="search")
     app.add_route("/v1/external/files/{file_reference}", s3_file_resource)
+    app.add_route("/v1/external/files/{file_reference}/restore", s3_file_resource, suffix="restore")
+    app.add_route(
+        "/v1/external/files/chunking/{knowledge_id}",
+        ChunkSettingsResource(pool, permission_checker),
+    )
     app.add_route(
         "/v1/external/files/{file_reference}/reindex",
         ReindexFileResource(pool, permission_checker, load_document),
@@ -227,6 +235,7 @@ def create_relrag_app():
         suffix="content",
     )
     app.add_route("/v1/collections/{collection_id}/s3/files", s3_file_resource)
+    app.add_route("/v1/external/files/retention/{collection_id}", s3_file_resource, suffix="retention")
     app.add_route(
         "/v1/collections/{collection_id}/external/knowledge-memberships",
         s3_file_resource,

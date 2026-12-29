@@ -7,6 +7,10 @@ class RelRAGError(Exception):
     pass
 
 
+class VisionUnavailable(RelRAGError):
+    """Sanitized gateway failure that must not lead to a partial index."""
+
+
 class PermissionDenied(RelRAGError):
     """User does not have permission for the requested action."""
 
