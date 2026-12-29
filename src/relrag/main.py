@@ -16,16 +16,21 @@ from relrag.application.use_cases.permission.revoke_permission import RevokePerm
 from relrag.application.use_cases.search.hybrid_search import HybridSearchUseCase
 from relrag.config import get_settings
 from relrag.infrastructure.auth.keycloak_provider import KeycloakProvider
+from relrag.infrastructure.auth.obo import verify_obo_assertion
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
+from relrag.infrastructure.document_parsers.registry import parse_file
 from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
+from relrag.infrastructure.persistence.postgres.chat_files import PostgresChatFiles
 from relrag.infrastructure.persistence.postgres.chunk_settings import PostgresProfileStore
 from relrag.infrastructure.persistence.postgres.connection import create_pool
-from relrag.infrastructure.persistence.postgres.managed_files import read_file
 from relrag.infrastructure.persistence.postgres.private_memories import PostgresMemoryStore
+from relrag.infrastructure.persistence.postgres.s3_files import PostgresFileCatalog
 from relrag.infrastructure.persistence.postgres.unit_of_work import (
     create_uow_factory,
 )
+from relrag.infrastructure.s3_ingestion.reindex import PostgresReindexStore
+from relrag.infrastructure.s3_ingestion.worker import MAX_OBJECT_BYTES, WORKER_SUBJECT
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.middleware.cors import CORSMiddleware
 from relrag.interfaces.api.middleware.passthrough import PassthroughResponse
@@ -124,8 +129,8 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
         embedding_space=settings.embedding_space,
     )
 
-    documents_resource = DocumentsResource(load_document)
-    documents_stream_resource = DocumentsStreamResource(load_document)
+    documents_resource = DocumentsResource(load_document, parse_file)
+    documents_stream_resource = DocumentsStreamResource(load_document, parse_file)
     document_resource = DocumentResource(get_document)
     collections_resource = CollectionsResource(create_collection, uow_factory)
     collection_resource = CollectionResource(uow_factory, permission_checker)
@@ -138,15 +143,16 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
     models_resource = ModelsResource()
     search_resource = SearchResource(hybrid_search)
     vector_store_search_resource = VectorStoreSearchResource(hybrid_search)
-    s3_file_resource = S3FileResource(pool, permission_checker, read_file)
+    s3_file_resource = S3FileResource(PostgresFileCatalog(pool), permission_checker)
     private_memories = PrivateMemoriesResource(
         PostgresMemoryStore(pool, settings.memory_space, not settings.embedding_model_revision)
     )
     chat_files = PrivateChatFiles(
-        pool,
+        PostgresChatFiles(pool),
         embedding_provider,
         chunker,
         settings.embedding_dimensions,
+        parse_file,
         settings=settings,
         query_prefix=settings.embedding_query_prefix,
     )
@@ -161,7 +167,7 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
             CORSMiddleware(cors_origins),
             PassthroughResponse(),
             PoolLifespanMiddleware(pool),
-            AuthMiddleware(
+            AuthMiddleware(verify_obo_assertion,
                 keycloak,
                 obo_secret=settings.relrag_obo_hmac_secret,
                 require_passthrough=settings.relrag_require_passthrough,
@@ -231,7 +237,7 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
     )
     app.add_route(
         "/v1/external/files/{file_reference}/reindex",
-        ReindexFileResource(pool, permission_checker, load_document),
+        ReindexFileResource(PostgresReindexStore(pool, load_document, WORKER_SUBJECT, MAX_OBJECT_BYTES), permission_checker),
     )
     app.add_route(
         "/v1/external/files/{file_reference}/content",

@@ -10,8 +10,8 @@ import falcon.asgi
 import pytest
 from falcon.testing import TestClient as Client
 
-from relrag.infrastructure.auth.obo import RemovalTarget, issue_obo_assertion
-from relrag.infrastructure.persistence.postgres.managed_files import read_file
+from relrag.infrastructure.auth.obo import RemovalTarget, issue_obo_assertion, verify_obo_assertion
+from relrag.infrastructure.persistence.postgres.s3_files import PostgresFileCatalog
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 
@@ -57,8 +57,8 @@ def api():
         return SimpleNamespace(fetchone=AsyncMock(return_value=result))
 
     conn.execute = AsyncMock(side_effect=execute)
-    app = falcon.asgi.App(middleware=[AuthMiddleware(obo_secret=secret)])
-    resource = S3FileResource(pool, permissions, read_file)
+    app = falcon.asgi.App(middleware=[AuthMiddleware(verify_obo_assertion, obo_secret=secret)])
+    resource = S3FileResource(PostgresFileCatalog(pool), permissions)
     app.add_route("/v1/external/files/{file_reference}", resource)
     app.add_route("/v1/external/files/{file_reference}/restore", resource, suffix="restore")
     app.add_route("/v1/external/files/retention/{collection_id}", resource, suffix="retention")

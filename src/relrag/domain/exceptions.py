@@ -7,6 +7,10 @@ class RelRAGError(Exception):
     pass
 
 
+class EmbeddingsUnavailable(RuntimeError):
+    """Temporary provider failure, distinct from a successful empty search."""
+
+
 class VisionUnavailable(RelRAGError):
     """Sanitized gateway failure that must not lead to a partial index."""
 

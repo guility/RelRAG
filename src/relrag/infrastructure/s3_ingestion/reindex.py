@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import hmac
 import logging
-from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -14,6 +13,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from relrag.application.dto.document_dto import DocumentCreateInput
 from relrag.application.index_timing import IndexTiming, indexing_operation, measure
+from relrag.application.ports.reindex import Original as Original
 from relrag.application.use_cases.document.load_document import (
     IndexSource,
     LoadDocumentUseCase,
@@ -37,27 +37,21 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
-class Original:
-    logical_id: UUID
-    name: str
-    version: str
-    digest: bytes
-    state: str
-    document_id: UUID
-    source_hash: bytes
-    key: str
-    mime: str | None
+class PostgresReindexStore:
+    def __init__(self, pool: AsyncConnectionPool, loader: LoadDocumentUseCase, subject: str, max_bytes: int) -> None:
+        self.pool = pool
+        self.loader = loader
+        self.subject = subject
+        self.max_bytes = max_bytes
 
-    @property
-    def ready(self) -> bool:
-        return bool(
-            self.state == "ready"
-            and self.document_id
-            and self.digest
-            and self.source_hash
-            and self.key == f"blobs/{self.source_hash.hex()}"
-        )
+    async def original(self, collection: UUID, knowledge: str, reference: str) -> Original | None:
+        return await find_original(self.pool, collection, knowledge, reference)
+
+    async def enqueue(self, collection: UUID, knowledge: str, reference: str, original: Original, operation_id: UUID | None, *, incremental: bool) -> tuple[int, bool]:
+        return await enqueue_refresh(self.pool, collection, knowledge, reference, original, operation_id, incremental=incremental)
+
+    async def publish(self, collection: UUID, knowledge: str, original: Original, data: bytes) -> int:
+        return await refresh(self.loader, self.subject, collection, knowledge, original, data)
 
 
 async def find_original(

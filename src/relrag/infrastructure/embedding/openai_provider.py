@@ -11,6 +11,7 @@ from openai import APIConnectionError, APIStatusError, AsyncOpenAI, DefaultAsync
 
 from relrag.application.index_timing import current, measure
 from relrag.application.ports.embedding_provider import EmbeddingCheckpoint
+from relrag.domain.exceptions import EmbeddingsUnavailable as EmbeddingsUnavailable
 
 # SDK retries share a task, concurrent batches do not. Do not inspect URLs or bodies.
 _body_end: ContextVar[float | None] = ContextVar("embedding_body_end", default=None)
@@ -37,10 +38,6 @@ async def _headers_received(response: httpx.Response) -> None:
         timing.response_bytes += len(body)
     _body_end.set(perf_counter())
 
-
-
-class EmbeddingsUnavailable(RuntimeError):
-    """Temporary provider failure, distinct from a successful empty search."""
 
 
 class OpenAIEmbeddingProvider:

@@ -16,6 +16,7 @@ from relrag.application.use_cases.permission.revoke_permission import RevokePerm
 from relrag.application.use_cases.search.hybrid_search import HybridSearchUseCase
 from relrag.domain.entities import Role
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
+from relrag.infrastructure.document_parsers.registry import parse_file
 
 # Test user with admin privileges (used by AuthBypassMiddleware in API tests)
 TEST_ADMIN_USER_ID = "test-user-1"
@@ -118,8 +119,8 @@ def app(uow_factory, mock_permission_checker, mock_embedding_provider):
         "/v1/collections/{collection_id}/permissions/{subject}",
         PermissionRevokeResource(revoke_permission),
     )
-    app.add_route("/v1/documents/stream", DocumentsStreamResource(load_document))
-    app.add_route("/v1/documents", DocumentsResource(load_document))
+    app.add_route("/v1/documents/stream", DocumentsStreamResource(load_document, parse_file))
+    app.add_route("/v1/documents", DocumentsResource(load_document, parse_file))
     app.add_route("/v1/documents/{document_id}", DocumentResource(get_document))
     app.add_route("/v1/collections/{collection_id}/search", SearchResource(hybrid_search))
     return app

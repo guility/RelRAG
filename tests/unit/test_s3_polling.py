@@ -167,3 +167,33 @@ async def test_failed_listing_retries_with_a_delay_and_does_not_swallow_cancella
         await polling.poll_versions(worker, 2)
     sleep.assert_awaited_once()
     assert sleep.await_args.args[0] >= 2
+
+
+async def test_pending_manifest_recovers_after_old_canonical_blob_was_collected():
+    import io
+
+    from botocore.exceptions import ClientError
+
+    worker, _ = make_worker()
+    worker.domain.blob_bucket = "bucket"
+    pending = "pending/openwebui/new/" + "b" * 32
+
+    def read(*, Bucket, Key):
+        assert Bucket == "bucket"
+        if Key == pending:
+            return {"Body": io.BytesIO(b"original")}
+        raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+
+    worker.s3.get_object.side_effect = read
+    assert worker._manifest_bytes("blobs/old", pending)[0] == b"original"
+    with pytest.raises(ClientError):
+        worker._manifest_bytes("blobs/old", None)
+    worker.s3.get_object.side_effect = ClientError({"Error": {"Code": "AccessDenied"}}, "GetObject")
+    with pytest.raises(ClientError):
+        worker._manifest_bytes("blobs/old", pending)
+    assert worker.s3.get_object.call_count == 4
+    for bad in ("uploads/private", "pending/openwebui/other/" + "b" * 32, "", 1):
+        with pytest.raises(ValueError):
+            worker_module._pending_key(bad, "new")
+    assert worker_module._pending_key(pending, "new") == pending
+    assert worker_module._pending_key(None, "new") is None

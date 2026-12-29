@@ -181,3 +181,68 @@ async def test_reconciliation_must_not_replace_an_active_inbox_attempt():
     assert "e.state='processing'" in query
     assert "e.next_attempt_at>clock_timestamp()" in query
     assert params[-1] is None
+
+
+@pytest.mark.parametrize("outcome", ["ready", "retired", "invalid", "hash", "missing", "foreign", "legacy", "superseded"])
+async def test_worker_republishes_pending_original_only_for_current_manifest(outcome):
+    import hashlib
+    import io
+    import json
+
+    from botocore.exceptions import ClientError
+
+    worker = setup_worker()
+    worker.domain.blob_bucket = "objects"
+    worker.s3 = Mock()
+    del worker._ensure_canonical_blob
+    key = "__relrag_refs/openwebui/new.json"
+    pending = "pending/openwebui/new/" + "b" * 32
+    original = b"another upload"
+    manifest = {
+        "blob_key": "blobs/previous",
+        "pending_key": pending,
+        "external_ref_id": "new",
+        "filename": "new.txt",
+        "sha256": hashlib.sha256(original).hexdigest(),
+    }
+    if outcome == "retired":
+        worker.pool.rows["SELECT state FROM s3_external_file_tombstone"] = ("hard_deleted",)
+    elif outcome == "invalid":
+        manifest["blob_key"] = "uploads/not-managed"
+    elif outcome == "foreign":
+        key = "different.json"
+    elif outcome == "missing":
+        manifest.pop("external_ref_id")
+    elif outcome == "hash":
+        manifest["sha256"] = "a" * 64
+    elif outcome == "legacy":
+        manifest.pop("pending_key")
+    worker._read_object_version.return_value = (json.dumps(manifest), None, {"relrag-manifest":"1"})
+    missing = ClientError({"Error":{"Code":"404"}}, "GetObject")
+    worker.s3.head_object.side_effect = missing
+    worker.s3.get_object.side_effect = lambda Bucket, Key: (
+        {"Body": io.BytesIO(original)} if Key == pending or outcome == "legacy"
+        else (_ for _ in ()).throw(missing)
+    )
+    version = {"VersionId":"v1", "IsLatest":outcome != "superseded"}
+    if outcome in {"invalid", "hash", "missing", "foreign"}:
+        with pytest.raises(ValueError):
+            await worker._ingest_version("ingress", key, version)
+        worker.load_document.execute.assert_not_awaited()
+        worker.s3.put_object.assert_not_called()
+        return
+    await worker._ingest_version("ingress", key, version)
+    queued = [args[1] for sql,args in worker.pool.calls if "INSERT INTO s3_blob_delete_outbox" in sql]
+    if outcome in {"retired","superseded"}:
+        assert queued == (["blobs/previous", pending] if outcome=="retired" else [])
+        worker.s3.get_object.assert_not_called()
+        worker.load_document.execute.assert_not_awaited()
+        return
+    assert worker.s3.put_object.call_args.kwargs["Body"] == original
+    assert worker.load_document.execute.await_args.args[1].content == original.decode()
+    assert queued == ([] if outcome=="legacy" else [pending])
+    if queued:
+        statements = [sql for sql, args in worker.pool.calls]
+        assert next(i for i,q in enumerate(statements) if "INSERT INTO logical_file" in q) < next(
+            i for i,q in enumerate(statements) if "INSERT INTO s3_blob_delete_outbox" in q
+        )

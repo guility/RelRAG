@@ -8,8 +8,8 @@ import falcon.asgi
 import pytest
 from falcon.testing import TestClient
 
-from relrag.infrastructure.auth.obo import issue_obo_assertion
-from relrag.infrastructure.persistence.postgres.managed_files import read_file
+from relrag.infrastructure.auth.obo import issue_obo_assertion, verify_obo_assertion
+from relrag.infrastructure.persistence.postgres.s3_files import PostgresFileCatalog
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 from relrag.interfaces.api.resources.search import SearchResource
@@ -32,7 +32,7 @@ def headers(target=None, actor="open-webui"):
 
 @pytest.fixture
 def api():
-    auth = AuthMiddleware(obo_secret=SECRET, require_passthrough=True)
+    auth = AuthMiddleware(verify_obo_assertion, obo_secret=SECRET, require_passthrough=True)
     app = falcon.asgi.App(middleware=[auth])
     search = AsyncMock()
     search.execute.return_value = []
@@ -42,7 +42,7 @@ def api():
     checker.resolve_search_scope.return_value = []
     app.add_route(
         "/v1/external/files/{file_reference}/content",
-        S3FileResource(Mock(), checker, read_file),
+        S3FileResource(PostgresFileCatalog(Mock()), checker),
         suffix="content",
     )
     return TestClient(app), search.execute, checker

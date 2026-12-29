@@ -15,11 +15,11 @@ from relrag.application.dto.document_dto import (
     DocumentOutput,
     vision_index_key,
 )
+from relrag.application.dto.parsed_document import ParseFile
 from relrag.application.use_cases.document.get_document import GetDocumentUseCase
 from relrag.application.use_cases.document.load_document import LoadDocumentUseCase
 from relrag.config import get_settings
 from relrag.domain.exceptions import NotFound, PermissionDenied, ValidationError, VisionUnavailable
-from relrag.infrastructure.document_parsers import parse_file
 from relrag.interfaces.api.errors import APIError, forbidden, unavailable
 
 # RFC 5987: filename*=charset''percent-encoded (two single quotes)
@@ -92,6 +92,7 @@ def _sse_event(event: str, data: dict[str, object]) -> bytes:
 
 
 async def _load_file(
+    parse_file: ParseFile,
     loader: LoadDocumentUseCase, user_id: str, collection_id: UUID, data: bytes,
     filename: str, properties: dict[str, tuple[str, str]] | None = None,
 ) -> DocumentOutput:
@@ -118,7 +119,8 @@ async def _load_file(
 class DocumentsResource:
     """POST /v1/documents - create document (JSON or multipart with files)."""
 
-    def __init__(self, load_document: LoadDocumentUseCase) -> None:
+    def __init__(self, load_document: LoadDocumentUseCase, parser: ParseFile) -> None:
+        self._parse_file = parser
         self._load_document = load_document
 
     async def on_post(self, req: falcon.asgi.Request, resp: falcon.asgi.Response) -> None:
@@ -147,7 +149,7 @@ class DocumentsResource:
         try:
             if get_settings().vision_model and isinstance(content, str) and "data:image/" in content.lower():
                 result = await _load_file(
-                    self._load_document, user.user_id, collection_id, content.encode(), "content.md", properties
+                    self._parse_file, self._load_document, user.user_id, collection_id, content.encode(), "content.md", properties
                 )
             else:
                 result = await self._load_document.execute(
@@ -205,7 +207,7 @@ class DocumentsResource:
         errors: list[dict[str, object]] = []
         for data, filename in files:
             try:
-                out = await _load_file(self._load_document, user_id, collection_id, data, filename)
+                out = await _load_file(self._parse_file, self._load_document, user_id, collection_id, data, filename)
                 created.append(_document_to_dict(out))
             except (ValueError, VisionUnavailable) as e:
                 errors.append({"filename": filename, "error": str(e)})
@@ -220,7 +222,8 @@ class DocumentsResource:
 class DocumentsStreamResource:
     """POST /v1/documents/stream - create documents from multipart, stream progress via SSE."""
 
-    def __init__(self, load_document: LoadDocumentUseCase) -> None:
+    def __init__(self, load_document: LoadDocumentUseCase, parser: ParseFile) -> None:
+        self._parse_file = parser
         self._load_document = load_document
 
     async def on_post(self, req: falcon.asgi.Request, resp: falcon.asgi.Response) -> None:
@@ -299,7 +302,7 @@ class DocumentsStreamResource:
                 },
             )
             try:
-                out = await _load_file(self._load_document, user_id, collection_id, data, filename)
+                out = await _load_file(self._parse_file, self._load_document, user_id, collection_id, data, filename)
                 created.append(_document_to_dict(out))
                 yield _sse_event(
                     "progress",

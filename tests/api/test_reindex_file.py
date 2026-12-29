@@ -13,9 +13,10 @@ import pytest
 from falcon.testing import TestClient as Client
 
 from relrag.domain.exceptions import PermissionDenied
-from relrag.infrastructure.auth.obo import ReindexTarget, issue_obo_assertion
+from relrag.infrastructure.auth.obo import ReindexTarget, issue_obo_assertion, verify_obo_assertion
 from relrag.infrastructure.embedding.openai_provider import EmbeddingsUnavailable
-from relrag.infrastructure.s3_ingestion.worker import WORKER_SUBJECT
+from relrag.infrastructure.s3_ingestion.reindex import PostgresReindexStore
+from relrag.infrastructure.s3_ingestion.worker import MAX_OBJECT_BYTES, WORKER_SUBJECT
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.reindex_file import ReindexFileResource
 
@@ -49,10 +50,10 @@ def api():
     loader, permissions = AsyncMock(), AsyncMock()
     loader.execute.return_value = SimpleNamespace(id=doc)
     permissions.resolve_search_scope.return_value = [collection]
-    app = falcon.asgi.App(middleware=[AuthMiddleware(obo_secret=secret)])
+    app = falcon.asgi.App(middleware=[AuthMiddleware(verify_obo_assertion, obo_secret=secret)])
     app.add_route(
         "/v1/external/files/{file_reference}/reindex",
-        ReindexFileResource(SimpleNamespace(connection=connection), permissions, loader),
+        ReindexFileResource(PostgresReindexStore(SimpleNamespace(connection=connection), loader, WORKER_SUBJECT, MAX_OBJECT_BYTES), permissions),
     )
     target = ReindexTarget(collection_id=str(collection), knowledge_id=knowledge, file_id=file)
 

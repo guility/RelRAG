@@ -2,7 +2,8 @@
 
 from typing import Protocol
 
-from relrag.domain.value_objects import PropertyType, SourceSegment
+from relrag.application.dto.parsed_document import ParseResult as ParseResult
+from relrag.domain.value_objects import SourceSegment
 
 
 def join_source_parts(
@@ -24,27 +25,6 @@ def join_source_parts(
         offset += len(text)
         segments.append(SourceSegment(start=start, end=offset, location=location))
     return "".join(text_parts), segments
-
-
-class ParseResult:
-    """Result of parsing a file: extracted text and normalized properties."""
-
-    __slots__ = ("text", "properties", "source_segments", "preview", "heading_levels",
-                 "image_source_hash", "block_locations")
-
-    def __init__(
-        self,
-        text: str,
-        properties: dict[str, tuple[str, PropertyType]],
-        source_segments: list[SourceSegment] | None = None,
-    ) -> None:
-        self.preview: bytes | None = None
-        self.image_source_hash: bytes | None = None
-        self.heading_levels: dict[int, int] = {}
-        self.block_locations: dict[int, dict[str, object]] = {}
-        self.text = text
-        self.properties = properties
-        self.source_segments = source_segments or []
 
 
 class DocumentParser(Protocol):

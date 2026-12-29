@@ -6,51 +6,16 @@ import hmac
 import json
 import secrets
 import time
-from dataclasses import dataclass
 from typing import Any
 
+from relrag.application.dto.identity import (
+    ChunkingTarget,
+    InvalidOBOAssertion,
+    OBOIdentity,
+    ReindexTarget,
+    RemovalTarget,
+)
 from relrag.application.dto.read_target import ReadTarget
-
-
-class InvalidOBOAssertion(ValueError):
-    """Raised when a delegated identity assertion is missing or invalid."""
-
-
-@dataclass(frozen=True)
-class ReindexTarget:
-    """An Open WebUI admin delegates maintenance of exactly one KB membership."""
-
-    collection_id: str
-    knowledge_id: str
-    file_id: str
-
-
-@dataclass(frozen=True)
-class RemovalTarget:
-    """One managed upload after the adapter checked the last local membership."""
-
-    collection_id: str
-    knowledge_id: str
-    file_id: str
-    keep_blob: bool = False
-    action: str = "trash"
-
-
-@dataclass(frozen=True)
-class ChunkingTarget:
-    collection_id: str
-    knowledge_id: str
-
-
-@dataclass(frozen=True)
-class OBOIdentity:
-    principal_id: str
-    actor: str
-    issuer: str
-    reindex_target: ReindexTarget | None = None
-    chunking_target: ChunkingTarget | None = None
-    read_target: ReadTarget | None = None
-    removal_target: RemovalTarget | None = None
 
 
 def _b64url(data: bytes) -> str:

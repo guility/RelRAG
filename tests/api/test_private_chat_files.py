@@ -9,6 +9,8 @@ import pytest
 from falcon.testing import TestClient as Client
 
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
+from relrag.infrastructure.document_parsers import registry
+from relrag.infrastructure.persistence.postgres.chat_files import PostgresChatFiles
 from relrag.interfaces.api.middleware.auth import RequestUser
 from relrag.interfaces.api.resources.private_chat_files import PrivateChatFiles
 
@@ -34,7 +36,7 @@ def api():
     embeddings.embed.return_value = [[1.0] * 1024]
     app = falcon.asgi.App(middleware=[Actor()])
     resource = PrivateChatFiles(
-        pool, embeddings, RecursiveChunker(), 1024, query_prefix="Instruct: Найди ответ\nQuery: "
+        PostgresChatFiles(pool), embeddings, RecursiveChunker(), 1024, lambda *args: registry.parse_file(*args), query_prefix="Instruct: Найди ответ\nQuery: "
     )
     app.add_route("/files/{file_id:uuid}", resource)
     app.add_route("/files/{file_id:uuid}/search", resource, suffix="search")
@@ -101,7 +103,7 @@ def test_search_reranks_before_clipping_and_keeps_each_anchor(api):
 
 def test_no_unsigned_access():
     app = falcon.asgi.App()
-    app.add_route("/files/{file_id:uuid}", PrivateChatFiles(None, None, None, 1024))
+    app.add_route("/files/{file_id:uuid}", PrivateChatFiles(None, None, None, 1024, registry.parse_file))
     assert Client(app).simulate_get("/files/" + str(uuid4())).status_code in (401, 403)
 
 
@@ -154,7 +156,7 @@ def test_retry_updates_old_private_index_after_enabling_vision(api, monkeypatch)
     parsed = ParseResult("Slide 123", {})
     parsed.image_source_hash = b"x" * 32
     monkeypatch.setattr(
-        "relrag.interfaces.api.resources.private_chat_files.parse_file", lambda *_: parsed
+        "relrag.infrastructure.document_parsers.registry.parse_file", lambda *_: parsed
     )
     conn.execute.return_value.fetchone.return_value = ("ready", None, b"old extraction")
     conn.execute.return_value.rowcount = 1

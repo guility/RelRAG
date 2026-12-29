@@ -5,23 +5,20 @@ import re
 from uuid import UUID
 
 import falcon.asgi
-from psycopg_pool import AsyncConnectionPool
 
+from relrag.application.dto.identity import ReindexTarget
 from relrag.application.ports import PermissionChecker
-from relrag.application.use_cases.document.load_document import LoadDocumentUseCase, SourceConflict
-from relrag.infrastructure.auth.obo import ReindexTarget
-from relrag.infrastructure.s3_ingestion.reindex import enqueue_refresh, find_original, refresh
-from relrag.infrastructure.s3_ingestion.worker import MAX_OBJECT_BYTES, WORKER_SUBJECT
+from relrag.application.ports.reindex import ReindexStore
+from relrag.application.use_cases.document.load_document import SourceConflict
 from relrag.interfaces.api.resources.s3_files import _is_openwebui_actor
 
 
 class ReindexFileResource:
     def __init__(
-        self, pool: AsyncConnectionPool, permissions: PermissionChecker, loader: LoadDocumentUseCase
+        self, store: ReindexStore, permissions: PermissionChecker
     ) -> None:
-        self._pool = pool
+        self._store = store
         self._permissions = permissions
-        self._loader = loader
 
     async def on_post(
         self, req: falcon.asgi.Request, resp: falcon.asgi.Response, file_reference: str
@@ -31,7 +28,7 @@ class ReindexFileResource:
             raise falcon.HTTPUnauthorized()
         if not _is_openwebui_actor(user) or not user.reindex_target:
             raise falcon.HTTPForbidden()
-        if req.content_length and req.content_length > ((MAX_OBJECT_BYTES + 2) // 3) * 4 + 8192:
+        if req.content_length and req.content_length > ((self._store.max_bytes + 2) // 3) * 4 + 8192:
             raise falcon.HTTPContentTooLarge()
 
         body = await req.get_media()
@@ -63,7 +60,7 @@ class ReindexFileResource:
         if collection not in scope:
             raise falcon.HTTPForbidden()
 
-        original = await find_original(self._pool, collection, knowledge, file_reference)
+        original = await self._store.original(collection, knowledge, file_reference)
         if not original:
             raise falcon.HTTPNotFound()
         if not original.ready:
@@ -74,8 +71,7 @@ class ReindexFileResource:
             if bytes.fromhex(digest) != original.digest:
                 raise falcon.HTTPConflict(description="Original does not match the indexed version")
             try:
-                status, unchanged = await enqueue_refresh(
-                    self._pool,
+                status, unchanged = await self._store.enqueue(
                     collection,
                     knowledge,
                     file_reference,
@@ -91,11 +87,9 @@ class ReindexFileResource:
                 data = base64.b64decode(body["content_base64"], validate=True)
             except ValueError as exc:
                 raise falcon.HTTPBadRequest() from exc
-            if len(data) > MAX_OBJECT_BYTES:
+            if len(data) > self._store.max_bytes:
                 raise falcon.HTTPContentTooLarge()
-            status = await refresh(
-                self._loader, WORKER_SUBJECT, collection, knowledge, original, data
-            )
+            status = await self._store.publish(collection, knowledge, original, data)
 
         if status != 200:
             description = {

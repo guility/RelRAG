@@ -4,7 +4,7 @@ from uuid import UUID
 
 import pytest
 
-from relrag.infrastructure.persistence.postgres.managed_files import read_file
+from relrag.infrastructure.persistence.postgres.s3_files import PostgresFileCatalog
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 
 
@@ -60,7 +60,7 @@ async def test_get_indexed_file_content_resolves_openwebui_reference_with_read_a
     collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(("Parsed HTML slide text",))
     permissions = _PermissionChecker()
-    resource = S3FileResource(pool, permissions, read_file)
+    resource = S3FileResource(PostgresFileCatalog(pool), permissions)
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
@@ -85,7 +85,7 @@ async def test_get_indexed_file_content_rejects_users_without_read_access():
     collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(("Parsed HTML slide text",))
     permissions = _PermissionChecker(allowed=False)
-    resource = S3FileResource(pool, permissions, read_file)
+    resource = S3FileResource(PostgresFileCatalog(pool), permissions)
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
@@ -102,7 +102,7 @@ async def test_get_indexed_file_content_rejects_users_without_read_access():
 async def test_get_indexed_file_content_returns_not_found_until_ingestion_finishes():
     collection_id = UUID("c97613e4-5130-42fe-a956-19f24696d510")
     pool = _Pool(None)
-    resource = S3FileResource(pool, _PermissionChecker(), read_file)
+    resource = S3FileResource(PostgresFileCatalog(pool), _PermissionChecker())
     req = _Request(str(collection_id))
     resp = SimpleNamespace()
 
@@ -122,7 +122,7 @@ async def test_status_preserves_available_text_during_retries(state, inbox, expe
     req = _Request("c97613e4-5130-42fe-a956-19f24696d510")
     req.params["view"] = "status"
     resp = SimpleNamespace()
-    resource = S3FileResource(_Pool((None, state, inbox, False, True)), _PermissionChecker(), read_file)
+    resource = S3FileResource(PostgresFileCatalog(_Pool((None, state, inbox, False, True))), _PermissionChecker())
     await resource.on_get_content(req, resp, "managed")
     assert resp.media == {"status": expected, "has_preview": False, "has_text": True}
 
@@ -141,7 +141,7 @@ async def test_passages_read_only_published_scoped_chunks(state, status):
         SimpleNamespace(fetchall=AsyncMock(return_value=[("chunk","target",{"block":3})])),
     ])
     resp = SimpleNamespace()
-    await S3FileResource(pool, _PermissionChecker(), read_file).on_get_content(req,resp,"file")
+    await S3FileResource(PostgresFileCatalog(pool), _PermissionChecker()).on_get_content(req,resp,"file")
     assert resp.status == status
     if state == "ready":
         assert resp.media["passages"][0]["chunk_id"] == "chunk"

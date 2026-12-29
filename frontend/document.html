@@ -111,7 +111,7 @@
           }).then(function (res) {
             if (!res.ok) {
               return res.json().then(function (data) {
-                return Promise.reject({ status: res.status, message: (data && data.error) || res.statusText });
+                return Promise.reject({ status: res.status, message: api.responseMessage(data, res.statusText) });
               }).catch(function (e) {
                 if (e && (e.status !== undefined || e.message)) return Promise.reject(e);
                 return Promise.reject({ status: res.status, message: res.statusText });

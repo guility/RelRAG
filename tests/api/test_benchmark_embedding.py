@@ -13,7 +13,7 @@ import pytest
 from falcon.testing import TestClient
 
 from relrag.application.use_cases.search.hybrid_search import HybridSearchUseCase
-from relrag.infrastructure.auth.obo import issue_obo_assertion
+from relrag.infrastructure.auth.obo import issue_obo_assertion, verify_obo_assertion
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.search import SearchResource
 from relrag.interfaces.api.resources.vector_store_search import VectorStoreSearchResource
@@ -52,7 +52,7 @@ def probe():
         yield SimpleNamespace(configurations=configs, chunks=chunks)
 
     def worker(prefix="Query: ", space="space"):
-        app = falcon.asgi.App(middleware=[AuthMiddleware(obo_secret=secret, obo_issuers={ISSUER})])
+        app = falcon.asgi.App(middleware=[AuthMiddleware(verify_obo_assertion, obo_secret=secret, obo_issuers={ISSUER})])
         service = HybridSearchUseCase(
             factory,
             permissions,

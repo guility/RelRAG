@@ -12,13 +12,19 @@
     return headers;
   }
 
+  function responseMessage(data, fallback) {
+    const error = data && data.error;
+    const message = (typeof error === "string" ? error : error && error.message) || (data && data.message);
+    return typeof message === "string" && message ? message : fallback || "Request failed";
+  }
+
   /** User-friendly message from API error or network error. */
   function getErrorMessage(err) {
     if (!err) return "Неизвестная ошибка";
     if (err.message === "Failed to fetch" || err.message === "NetworkError when fetching") {
       return "Нет связи с сервером. Проверьте подключение и настройки API.";
     }
-    var msg = err.message || err.error || "";
+    var msg = responseMessage(err, "Произошла ошибка.");
     var status = err.status || err.statusCode;
     if (status === 401) return "Требуется авторизация. Выполните вход.";
     if (status === 403) return "Доступ запрещён.";
@@ -84,7 +90,7 @@
         if (!res.ok) {
           return Promise.reject({
             status: res.status,
-            message: (data && (data.error || data.message)) || res.statusText || "Request failed",
+            message: responseMessage(data, res.statusText),
           });
         }
         return data;
@@ -95,6 +101,7 @@
       });
     },
 
+    responseMessage: responseMessage,
     getErrorMessage: getErrorMessage,
     showError: showError,
   };

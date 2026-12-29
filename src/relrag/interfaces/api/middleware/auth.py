@@ -4,15 +4,15 @@ from dataclasses import dataclass
 
 import falcon.asgi
 
-from relrag.application.dto.read_target import ReadTarget
-from relrag.infrastructure.auth.keycloak_provider import KeycloakProvider
-from relrag.infrastructure.auth.obo import (
+from relrag.application.dto.identity import (
     ChunkingTarget,
+    IdentityProvider,
     InvalidOBOAssertion,
     ReindexTarget,
     RemovalTarget,
-    verify_obo_assertion,
+    VerifyAssertion,
 )
+from relrag.application.dto.read_target import ReadTarget
 from relrag.interfaces.api.errors import forbidden
 
 
@@ -37,13 +37,15 @@ class AuthMiddleware:
 
     def __init__(
         self,
-        keycloak_provider: KeycloakProvider | None = None,
+        verify: VerifyAssertion,
+        keycloak_provider: IdentityProvider | None = None,
         *,
         obo_secret: str = "",
         require_passthrough: bool = False,
         obo_audience: str = "relrag-search",
         obo_issuers: set[str] | None = None,
     ) -> None:
+        self._verify = verify
         self._keycloak = keycloak_provider
         self._obo_secret = obo_secret
         self._require_passthrough = require_passthrough
@@ -77,7 +79,7 @@ class AuthMiddleware:
                 token = forwarded
             if self._obo_secret:
                 try:
-                    identity = verify_obo_assertion(
+                    identity = self._verify(
                         token,
                         secret=self._obo_secret,
                         audience=self._obo_audience,

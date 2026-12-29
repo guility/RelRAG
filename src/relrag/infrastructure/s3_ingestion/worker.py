@@ -6,6 +6,7 @@ import hmac
 import json
 import logging
 import os
+import re
 from collections import defaultdict
 from collections.abc import Coroutine
 from datetime import UTC, datetime, timedelta
@@ -17,6 +18,7 @@ from uuid import UUID, uuid4
 import boto3
 from botocore.config import Config as BotoConfig
 from botocore.exceptions import ClientError
+from psycopg import AsyncConnection
 from psycopg.sql import SQL
 from psycopg_pool import AsyncConnectionPool
 
@@ -57,6 +59,16 @@ def _make_client(domain: S3DomainConfig) -> Any:
         region_name="us-east-1",
         config=BotoConfig(signature_version="s3v4", s3={"addressing_style": "path"}),
     )
+
+
+def _pending_key(value: object, reference: str) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not re.fullmatch(
+        rf"pending/openwebui/{re.escape(reference)}/[0-9a-f]{{32}}", value
+    ):
+        raise ValueError("Invalid pending manifest key")
+    return value
 
 
 def _client_error_code(exc: ClientError) -> str:
@@ -599,6 +611,7 @@ class S3IngestionWorker:
         )
         filename = key.rsplit("/", 1)[-1] or key
         external_ref_id: str | None = None
+        pending_key: str | None = None
         manifest_blob_key: str | None = None
         tombstone_state: str | None = None
         if s3_metadata.get("relrag-manifest") == "1":
@@ -609,9 +622,15 @@ class S3IngestionWorker:
             external_ref_id = manifest.get("external_ref_id")
             if not isinstance(external_ref_id, str) or not external_ref_id:
                 raise ValueError("RelRAG S3 reference manifest needs external_ref_id")
+            pending_key = _pending_key(manifest.get("pending_key"), external_ref_id)
+            if pending_key and (key != f"__relrag_refs/openwebui/{external_ref_id}.json"
+                                or not manifest.get("sha256")):
+                raise ValueError("Pending upload requires the original reference and digest")
             tombstone_state = await self._get_external_tombstone(external_ref_id)
             if tombstone_state == "hard_deleted":
                 await self._enqueue_blob_delete(manifest_blob_key)
+                if pending_key:
+                    await self._enqueue_blob_delete(pending_key)
                 await self._cleanup_ingress_version(bucket, key, version_id, claim=claim)
                 await self._delete_hard_delete_tombstone(external_ref_id)
                 return
@@ -622,7 +641,7 @@ class S3IngestionWorker:
                 raise ValueError("Invalid RelRAG S3 reference manifest filename")
             expected_sha256 = manifest.get("sha256")
             body, content_type = await asyncio.to_thread(
-                self._read_canonical_blob, manifest_blob_key
+                self._manifest_bytes, manifest_blob_key, pending_key
             )
             if expected_sha256 and hashlib.sha256(body).hexdigest() != expected_sha256:
                 raise ValueError("RelRAG S3 reference manifest content hash mismatch")
@@ -675,6 +694,10 @@ class S3IngestionWorker:
                 ref=external_ref_id, name=filename, collection=self.collection_id,
                 blob=blob_key, digest=sha256, metadata=s3_metadata, parsed=parsed,
                 size=len(body), mime=content_type, claim=claim, attempt=attempt)
+            if staged is not None and pending_key:
+                # Persist cleanup in the very transaction that protects the canonical
+                # object, even if the worker dies before publishing the embeddings.
+                await self._queue_blob_delete(conn, pending_key)
         if staged is None:
             return
 
@@ -728,15 +751,18 @@ class S3IngestionWorker:
 
     async def _enqueue_blob_delete(self, blob_key: str) -> None:
         async with self.pool.connection() as conn:
-            await conn.execute(
-                """
-                INSERT INTO s3_blob_delete_outbox (domain, blob_key, state, attempts, created_at)
-                VALUES (%s, %s, 'pending', 0, %s)
-                ON CONFLICT (domain, blob_key) DO UPDATE
-                SET state = 'pending', last_error = NULL, processed_at = NULL
-                """,
-                (self.domain.name, blob_key, datetime.now(UTC)),
-            )
+            await self._queue_blob_delete(conn, blob_key)
+
+    async def _queue_blob_delete(self, conn: AsyncConnection, blob_key: str) -> None:
+        await conn.execute(
+            """
+            INSERT INTO s3_blob_delete_outbox (domain, blob_key, state, attempts, created_at)
+            VALUES (%s, %s, 'pending', 0, %s)
+            ON CONFLICT (domain, blob_key) DO UPDATE
+            SET state = 'pending', last_error = NULL, processed_at = NULL
+            """,
+            (self.domain.name, blob_key, datetime.now(UTC)),
+        )
 
     async def _process_blob_delete_outbox(self, limit: int = 20) -> None:
         async with self.pool.connection() as conn:
@@ -878,6 +904,15 @@ class S3IngestionWorker:
         return data, response.get("ContentType"), response.get("Metadata", {})
 
     @measure("s3_read")
+    def _manifest_bytes(self, key: str, pending: str | None) -> tuple[bytes, str | None]:
+        try:
+            return self._read_canonical_blob(key)
+        except ClientError as exc:
+            if pending is None or _client_error_code(exc) not in {"NoSuchKey", "NotFound", "404"}:
+                raise
+            # A previous, identical upload can expire before this manifest is consumed.
+            return self._read_canonical_blob(pending)
+
     def _read_canonical_blob(self, blob_key: str) -> tuple[bytes, str | None]:
         response = self.s3.get_object(Bucket=self.domain.blob_bucket, Key=blob_key)
         try:

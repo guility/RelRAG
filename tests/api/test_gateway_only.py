@@ -6,13 +6,13 @@ from unittest.mock import AsyncMock
 import falcon.asgi
 from falcon.testing import TestClient
 
-from relrag.infrastructure.auth.obo import issue_obo_assertion
+from relrag.infrastructure.auth.obo import issue_obo_assertion, verify_obo_assertion
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 
 
 def test_only_gateway_requests_reach_the_application():
     secret = secrets.token_urlsafe(32)
-    auth = AuthMiddleware(obo_secret=secret, require_passthrough=True)
+    auth = AuthMiddleware(verify_obo_assertion, obo_secret=secret, require_passthrough=True)
     app = falcon.asgi.App(middleware=[auth])
     endpoint = AsyncMock()
     app.add_route("/data", endpoint)

@@ -10,8 +10,8 @@ import pytest
 from falcon.testing import TestClient
 
 from relrag.domain.value_objects import PermissionAction
-from relrag.infrastructure.auth.obo import issue_obo_assertion
-from relrag.infrastructure.persistence.postgres.managed_files import read_file
+from relrag.infrastructure.auth.obo import issue_obo_assertion, verify_obo_assertion
+from relrag.infrastructure.persistence.postgres.s3_files import PostgresFileCatalog
 from relrag.interfaces.api.middleware.auth import AuthMiddleware
 from relrag.interfaces.api.resources.s3_files import S3FileResource
 from relrag.interfaces.api.resources.search import SearchResource
@@ -28,7 +28,7 @@ def api():
     issuer = "relrag-obo/open-webui"
     keycloak = Mock()
     keycloak.decode_token.return_value = SimpleNamespace(user_id="local", email=None, username=None)
-    auth = AuthMiddleware(keycloak, obo_secret=secret, obo_issuers={issuer})
+    auth = AuthMiddleware(verify_obo_assertion, keycloak, obo_secret=secret, obo_issuers={issuer})
     app = falcon.asgi.App(middleware=[auth])
     search = AsyncMock()
     search.execute.return_value = []
@@ -37,7 +37,7 @@ def api():
     app.add_route("/v1/collections/{collection_id}/search", SearchResource(search))
     app.add_route(
         "/v1/external/files/{file_reference}/content",
-        S3FileResource(Mock(), permissions, read_file),
+        S3FileResource(PostgresFileCatalog(Mock()), permissions),
         suffix="content",
     )
     token = issue_obo_assertion(principal_id="reader", actor="ui", issuer=issuer, secret=secret)
@@ -77,7 +77,7 @@ def test_passthrough_rejects_untrusted_issuer_or_missing_verifier(secret_configu
     token = issue_obo_assertion(
         principal_id="reader", actor="ui", issuer="relrag-obo/test", secret=secret
     )
-    auth = AuthMiddleware(
+    auth = AuthMiddleware(verify_obo_assertion,
         obo_secret=secret if secret_configured else "",
         obo_issuers={"relrag-obo/open-webui"} if secret_configured else {"relrag-obo/test"},
     )
@@ -116,7 +116,7 @@ def test_gateway_membership_sync_requires_signed_openwebui_identity(
     actor, issuer, via_gateway, expected_status
 ):
     secret = secrets.token_urlsafe(32)
-    auth = AuthMiddleware(
+    auth = AuthMiddleware(verify_obo_assertion,
         obo_secret=secret, obo_issuers={"relrag-obo/open-webui", "relrag-obo/litellm"}
     )
     token = issue_obo_assertion(principal_id="reader", actor=actor, issuer=issuer, secret=secret)
@@ -135,7 +135,7 @@ def test_gateway_membership_sync_requires_signed_openwebui_identity(
     pool.connection.return_value.__aenter__.return_value = conn
     app.add_route(
         "/v1/collections/{collection_id}/external/knowledge-memberships",
-        S3FileResource(pool, permissions, read_file),
+        S3FileResource(PostgresFileCatalog(pool), permissions),
         suffix="knowledge_memberships",
     )
     result = TestClient(app).simulate_put(
@@ -167,7 +167,7 @@ def test_gateway_delete_only_allows_scoped_openwebui_soft_delete(
     actor, issuer, mode, collection, can_write, status
 ):
     secret = secrets.token_urlsafe(32)
-    auth = AuthMiddleware(
+    auth = AuthMiddleware(verify_obo_assertion,
         obo_secret=secret, obo_issuers={"relrag-obo/open-webui", "relrag-obo/litellm"}
     )
     token = issue_obo_assertion(principal_id="reader", actor=actor, issuer=issuer, secret=secret)
@@ -181,7 +181,7 @@ def test_gateway_delete_only_allows_scoped_openwebui_soft_delete(
     pool = MagicMock()
     conn = MagicMock(execute=AsyncMock(return_value=cursor))
     pool.connection.return_value.__aenter__.return_value = conn
-    app.add_route("/v1/external/files/{file_reference}", S3FileResource(pool, permissions, read_file))
+    app.add_route("/v1/external/files/{file_reference}", S3FileResource(PostgresFileCatalog(pool), permissions))
     params = {"mode": mode}
     if collection:
         params["collection_id"] = str(collection)
