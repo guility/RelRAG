@@ -1,0 +1,1998 @@
+{
+  "contract": "RelRAG Compatible API",
+  "version": "0.2.0-draft",
+  "schema_file": "relrag-compatible-api.openapi.yaml",
+  "dialect": "https://json-schema.org/draft/2020-12/schema",
+  "check_formats": true,
+  "cases": [
+    {
+      "id": "valid_1",
+      "schema": "Capabilities",
+      "valid": true,
+      "instance": {
+        "contract": "RelRAG Compatible API",
+        "version": "0.2.0-draft",
+        "profiles": [
+          "core",
+          "vector_stores"
+        ],
+        "extensions": [
+          "txt",
+          "md",
+          "pdf"
+        ],
+        "max_batch_size": 32,
+        "max_file_bytes": 67108864
+      }
+    },
+    {
+      "id": "valid_2",
+      "schema": "Upload",
+      "valid": true,
+      "instance": {
+        "external_id": "meeting-12",
+        "source_version": "r1",
+        "filename": "minutes.txt",
+        "media_type": "text/plain",
+        "size_bytes": 9,
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708"
+      }
+    },
+    {
+      "id": "valid_3",
+      "schema": "Accepted",
+      "valid": true,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "accepted",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "valid_4",
+      "schema": "Batch",
+      "valid": true,
+      "instance": {
+        "items": [
+          {
+            "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+            "knowledge_id": "kb-12",
+            "kind": "upload",
+            "state": "published",
+            "file_id": "file-7",
+            "version_id": "v1",
+            "generation_id": "g2",
+            "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+            "accepted_at": "2027-01-02T08:00:00Z",
+            "published_at": "2027-01-02T08:00:09Z",
+            "updated_at": "2027-01-02T08:00:09Z",
+            "original_available": true,
+            "searchable": true
+          },
+          {
+            "operation_id": "8b116628-f1df-4ca2-9834-d0960b153291",
+            "error": {
+              "code": "NOT_FOUND",
+              "message": "Operation unavailable"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "valid_5",
+      "schema": "SearchRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5
+      }
+    },
+    {
+      "id": "valid_6",
+      "schema": "SearchPage",
+      "valid": true,
+      "instance": {
+        "generation_id": "g2",
+        "results": [
+          {
+            "document_id": "doc-41",
+            "pack_id": "pack-1",
+            "chunk_id": "chunk-3",
+            "content": "ORBIT 781",
+            "score": 0.92,
+            "metadata": {
+              "knowledge_id": "kb-12",
+              "external_ref_id": "file-7",
+              "source_file_name": "minutes.txt"
+            },
+            "location": {
+              "version": 1,
+              "type": "text_block",
+              "block": 1,
+              "quote": "ORBIT 781",
+              "occurrence": 1
+            },
+            "citation": {
+              "knowledge_id": "kb-12",
+              "file_id": "file-7",
+              "version_id": "v1",
+              "element_id": "s1",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "valid_7",
+      "schema": "Error",
+      "valid": true,
+      "instance": {
+        "error": {
+          "code": "VERSION_CONFLICT",
+          "message": "Source version conflicts with the submitted content"
+        }
+      }
+    },
+    {
+      "id": "valid_8",
+      "schema": "VectorRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null
+      }
+    },
+    {
+      "id": "valid_9",
+      "schema": "VectorPage",
+      "valid": true,
+      "instance": {
+        "object": "vector_store.search_results.page",
+        "data": [
+          {
+            "file_id": "doc-41",
+            "filename": "minutes.txt",
+            "score": 0.92,
+            "attributes": {
+              "knowledge_id": "kb-12",
+              "external_ref_id": "file-7",
+              "source_file_name": "minutes.txt",
+              "document_id": "doc-41",
+              "chunk_id": "chunk-3",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "citation": {
+                "knowledge_id": "kb-12",
+                "file_id": "file-7",
+                "version_id": "v1",
+                "element_id": "s1",
+                "location": {
+                  "version": 1,
+                  "type": "text_block",
+                  "block": 1,
+                  "quote": "ORBIT 781",
+                  "occurrence": 1
+                },
+                "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+              }
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "ORBIT 781"
+              }
+            ]
+          }
+        ],
+        "has_more": false,
+        "next_page": null,
+        "search_query": "ORBIT 781",
+        "generation_id": "g2"
+      }
+    },
+    {
+      "id": "valid_10",
+      "schema": "Membership",
+      "valid": true,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "filename": "minutes.txt",
+        "state": "retained",
+        "etag": "\"v4\"",
+        "deletion_id": "d4",
+        "expires_at": "2027-02-18T12:00:00Z"
+      }
+    },
+    {
+      "id": "valid_11",
+      "schema": "Policy",
+      "valid": true,
+      "instance": {
+        "grants": {
+          "user-a": "admin",
+          "user-b": "editor"
+        }
+      }
+    },
+    {
+      "id": "valid_12",
+      "schema": "FileVersion",
+      "valid": true,
+      "instance": {
+        "file_id": "file-7",
+        "version_id": "v1",
+        "membership_etag": "\"binding-8\""
+      }
+    },
+    {
+      "id": "valid_13",
+      "schema": "Operation",
+      "valid": true,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "failed",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "error": {
+          "code": "PROCESSING_FAILED",
+          "message": "Cannot parse document"
+        }
+      }
+    },
+    {
+      "id": "valid_14",
+      "schema": "Operation",
+      "valid": true,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "awaiting_publication",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "stage": "publish",
+        "attempt": 1
+      }
+    },
+    {
+      "id": "valid_15",
+      "schema": "KnowledgeBase",
+      "valid": true,
+      "instance": {
+        "name": "Test",
+        "knowledge_id": "kb-12",
+        "collection_id": "scope",
+        "retention_days": 45,
+        "effective_role": "viewer"
+      }
+    },
+    {
+      "id": "valid_16",
+      "schema": "Element",
+      "valid": true,
+      "instance": {
+        "text": "ORBIT 781",
+        "citation": {
+          "knowledge_id": "kb-12",
+          "file_id": "file-7",
+          "version_id": "v1",
+          "element_id": "s1",
+          "location": {
+            "version": 1,
+            "type": "text_block",
+            "block": 1,
+            "quote": "ORBIT 781",
+            "occurrence": 1
+          },
+          "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+        },
+        "bibliography": {
+          "title": "minutes.txt"
+        }
+      }
+    },
+    {
+      "id": "original_unavailable_on_accept",
+      "schema": "Accepted",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "accepted",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": false,
+        "searchable": false
+      }
+    },
+    {
+      "id": "premature_processing",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "processing",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": true
+      }
+    },
+    {
+      "id": "premature_indexing",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "indexing",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": true
+      }
+    },
+    {
+      "id": "unpublished",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "awaiting_publication",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": true
+      }
+    },
+    {
+      "id": "failure_without_reason",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "failed",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "published_with_error",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "published",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "generation_id": "g2",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "published_at": "2027-01-02T08:00:09Z",
+        "updated_at": "2027-01-02T08:00:09Z",
+        "original_available": true,
+        "searchable": true,
+        "error": {
+          "code": "VERSION_CONFLICT",
+          "message": "Source version conflicts with the submitted content"
+        }
+      }
+    },
+    {
+      "id": "published_hidden",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "published",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "generation_id": "g2",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "published_at": "2027-01-02T08:00:09Z",
+        "updated_at": "2027-01-02T08:00:09Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "withdrawn_original_visible",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "withdrawn",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "generation_id": "g2",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "published_at": "2027-01-02T08:00:09Z",
+        "updated_at": "2027-01-02T08:00:09Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "missing_generation",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "published",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "published_at": "2027-01-02T08:00:09Z",
+        "updated_at": "2027-01-02T08:00:09Z",
+        "original_available": true,
+        "searchable": true
+      }
+    },
+    {
+      "id": "bad_operation_id",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "invalid",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "accepted",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "invalid_digest",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "accepted",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "abc",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "null_trigram_weight",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "trigram_weight": null
+      }
+    },
+    {
+      "id": "string_vector_weight",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "vector_weight": "0.5"
+      }
+    },
+    {
+      "id": "zero_candidates",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "candidate_limit": 0
+      }
+    },
+    {
+      "id": "blank_search",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "  ",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5
+      }
+    },
+    {
+      "id": "vector_limit_zero",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": 0
+      }
+    },
+    {
+      "id": "no_admin",
+      "schema": "Policy",
+      "valid": false,
+      "instance": {
+        "grants": {
+          "B": "viewer"
+        }
+      }
+    },
+    {
+      "id": "missing_deletion_id",
+      "schema": "Membership",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "filename": "minutes.txt",
+        "state": "retained",
+        "etag": "\"v4\"",
+        "expires_at": "2027-02-18T12:00:00Z"
+      }
+    },
+    {
+      "id": "missing_location",
+      "schema": "Citation",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "element_id": "s1",
+        "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+      }
+    },
+    {
+      "id": "missing_range",
+      "schema": "Citation",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "element_id": "s1",
+        "location": {
+          "version": 1,
+          "type": "spreadsheet_range",
+          "sheet": "Data"
+        },
+        "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+      }
+    },
+    {
+      "id": "page_zero",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "version": 1,
+        "type": "pdf_page",
+        "page": 0
+      }
+    },
+    {
+      "id": "hidden_disclosed",
+      "schema": "Batch",
+      "valid": false,
+      "instance": {
+        "items": [
+          {
+            "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+            "error": {
+              "code": "FORBIDDEN",
+              "message": "hidden"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "failure_with_retry",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "failed",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "error": {
+          "code": "VERSION_CONFLICT",
+          "message": "Source version conflicts with the submitted content"
+        },
+        "next_attempt_at": "2027-01-02T08:00:00Z"
+      }
+    },
+    {
+      "id": "pending_with_final_time",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "processing",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "published_at": "2027-01-02T08:00:00Z",
+        "stage": "parse",
+        "attempt": 1
+      }
+    },
+    {
+      "id": "unknown_where",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "version": 1,
+        "type": "x"
+      }
+    },
+    {
+      "id": "wrong_filter",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "Q",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb"
+          },
+          "knowledge_iq": {}
+        }
+      }
+    },
+    {
+      "id": "blank_id",
+      "schema": "Id",
+      "valid": false,
+      "instance": "  "
+    },
+    {
+      "id": "bad_etag",
+      "schema": "Membership",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "filename": "minutes.txt",
+        "state": "retained",
+        "etag": "garbage",
+        "deletion_id": "d4",
+        "expires_at": "2027-02-18T12:00:00Z"
+      }
+    },
+    {
+      "id": "bad_frame",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "version": 1,
+        "type": "image_region",
+        "frame": 0
+      }
+    },
+    {
+      "id": "bad_range",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "version": 1,
+        "type": "spreadsheet_range",
+        "range": "???",
+        "sheet": "data"
+      }
+    },
+    {
+      "id": "url",
+      "schema": "Citation",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "element_id": "s1",
+        "location": {
+          "version": 1,
+          "type": "text_block",
+          "block": 1,
+          "quote": "ORBIT 781",
+          "occurrence": 1
+        },
+        "href": "file:///tmp/example"
+      }
+    },
+    {
+      "id": "multiple_status",
+      "schema": "Batch",
+      "valid": false,
+      "instance": {
+        "items": [
+          {
+            "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+            "knowledge_id": "kb-12",
+            "kind": "upload",
+            "state": "accepted",
+            "file_id": "file-7",
+            "version_id": "v1",
+            "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+            "accepted_at": "2027-01-02T08:00:00Z",
+            "updated_at": "2027-01-02T08:00:00Z",
+            "original_available": true,
+            "searchable": false
+          },
+          {
+            "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+            "knowledge_id": "kb-12",
+            "kind": "upload",
+            "state": "accepted",
+            "file_id": "file-7",
+            "version_id": "v1",
+            "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+            "accepted_at": "2027-01-02T08:00:00Z",
+            "updated_at": "2027-01-02T08:00:00Z",
+            "original_available": true,
+            "searchable": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "failed_without_original",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "failed",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": false,
+        "searchable": false,
+        "error": {
+          "code": "VERSION_CONFLICT",
+          "message": "Source version conflicts with the submitted content"
+        }
+      }
+    },
+    {
+      "id": "searchable_no_applicable",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "superseded",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false
+      }
+    },
+    {
+      "id": "bad_kb",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "q",
+        "filters": {
+          "knowledge_id": {
+            "eq": "  "
+          }
+        }
+      }
+    },
+    {
+      "id": "only_failure_code",
+      "schema": "Problem",
+      "valid": false,
+      "instance": {
+        "message": "invalid",
+        "code": " "
+      }
+    },
+    {
+      "id": "failed_replacement",
+      "schema": "Attached",
+      "valid": true,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "progress": {
+          "state": "failed",
+          "error": {
+            "code": "PROCESSING_FAILED",
+            "message": "Cannot parse document"
+          },
+          "updated_at": "2027-01-02T08:00:00Z"
+        },
+        "publication": {
+          "version_id": "v1",
+          "generation_id": "g2"
+        },
+        "source": null
+      }
+    },
+    {
+      "id": "restored_pending",
+      "schema": "Attached",
+      "valid": true,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "progress": {
+          "state": "accepted",
+          "updated_at": "2027-01-02T08:00:00Z"
+        },
+        "publication": null,
+        "source": null
+      }
+    },
+    {
+      "id": "membership_no_progress",
+      "schema": "Attached",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "publication": null,
+        "source": null
+      }
+    },
+    {
+      "id": "published_no_generation",
+      "schema": "Attached",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "progress": {
+          "state": "published",
+          "updated_at": "2027-01-02T08:00:00Z"
+        },
+        "publication": null,
+        "source": null
+      }
+    },
+    {
+      "id": "retained_exposes_progress",
+      "schema": "Retained",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "filename": "minutes.txt",
+        "state": "retained",
+        "etag": "\"v4\"",
+        "deletion_id": "d4",
+        "expires_at": "2027-02-18T12:00:00Z",
+        "progress": {
+          "state": "failed",
+          "error": {
+            "code": "PROCESSING_FAILED",
+            "message": "Cannot parse document"
+          },
+          "updated_at": "2027-01-02T08:00:00Z"
+        }
+      }
+    },
+    {
+      "id": "detached",
+      "schema": "Detached",
+      "valid": true,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "detached",
+        "etag": "\"e7\""
+      }
+    },
+    {
+      "id": "only_editor",
+      "schema": "Policy",
+      "valid": false,
+      "instance": {
+        "grants": {
+          "user-b": "editor"
+        }
+      }
+    },
+    {
+      "id": "two_roles",
+      "schema": "Policy",
+      "valid": false,
+      "instance": {
+        "grants": [
+          {
+            "subject": "A",
+            "role": "admin"
+          },
+          {
+            "subject": "A",
+            "role": "viewer"
+          }
+        ]
+      }
+    },
+    {
+      "id": "blank_subject",
+      "schema": "Policy",
+      "valid": false,
+      "instance": {
+        "grants": {
+          " ": "admin"
+        }
+      }
+    },
+    {
+      "id": "batch_request",
+      "schema": "BatchRequest",
+      "valid": true,
+      "instance": {
+        "operation_ids": [
+          "574caf34-8db8-45c3-812d-0ed74193d254"
+        ]
+      }
+    },
+    {
+      "id": "bad_uuid",
+      "schema": "BatchRequest",
+      "valid": false,
+      "instance": {
+        "operation_ids": [
+          "invalid"
+        ]
+      }
+    },
+    {
+      "id": "duplicate_uuid",
+      "schema": "BatchRequest",
+      "valid": false,
+      "instance": {
+        "operation_ids": [
+          "574caf34-8db8-45c3-812d-0ed74193d254",
+          "574caf34-8db8-45c3-812d-0ed74193d254"
+        ]
+      }
+    },
+    {
+      "id": "bad_uuid_in_result",
+      "schema": "Batch",
+      "valid": false,
+      "instance": {
+        "items": [
+          {
+            "operation_id": "invalid",
+            "error": {
+              "code": "NOT_FOUND",
+              "message": "Operation unavailable"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "retry",
+      "schema": "Operation",
+      "valid": true,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "indexing",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "attempt": 1,
+        "stage": "embed",
+        "error": {
+          "code": "TEMPORARILY_UNAVAILABLE",
+          "message": "Retry later"
+        },
+        "next_attempt_at": "2027-01-02T08:00:01Z"
+      }
+    },
+    {
+      "id": "failed_with_retry",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "failed",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "error": {
+          "code": "PROCESSING_FAILED",
+          "message": "Cannot parse document"
+        },
+        "next_attempt_at": "2027-01-02T08:00:01Z",
+        "stage": "parse",
+        "attempt": 1
+      }
+    },
+    {
+      "id": "retry_no_error",
+      "schema": "Operation",
+      "valid": false,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "indexing",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "accepted_at": "2027-01-02T08:00:00Z",
+        "updated_at": "2027-01-02T08:00:00Z",
+        "original_available": true,
+        "searchable": false,
+        "attempt": 1,
+        "stage": "embed",
+        "next_attempt_at": "2027-01-02T08:00:01Z"
+      }
+    },
+    {
+      "id": "withdrawn_safe",
+      "schema": "Operation",
+      "valid": true,
+      "instance": {
+        "operation_id": "574caf34-8db8-45c3-812d-0ed74193d254",
+        "knowledge_id": "kb-12",
+        "kind": "upload",
+        "state": "withdrawn",
+        "original_available": false,
+        "searchable": false,
+        "updated_at": "2027-01-02T08:00:00Z"
+      }
+    },
+    {
+      "id": "scoped_native",
+      "schema": "SearchRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          },
+          "external_ref_id": {
+            "eq": "file-7"
+          }
+        }
+      }
+    },
+    {
+      "id": "scoped_vector",
+      "schema": "VectorRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          },
+          "external_ref_id": {
+            "eq": "file-7"
+          }
+        },
+        "max_num_results": 5,
+        "ranking_options": {
+          "relrag": {
+            "retrieval_mode": "hybrid",
+            "use_query_instruction": true,
+            "ef_search": 128
+          }
+        }
+      }
+    },
+    {
+      "id": "wrong_filter_vector",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          },
+          "external_ref_id": {
+            "eq": "file-7"
+          },
+          "knowledge_idd": {}
+        }
+      }
+    },
+    {
+      "id": "missing_pack_id",
+      "schema": "SearchPage",
+      "valid": false,
+      "instance": {
+        "generation_id": "g2",
+        "results": [
+          {
+            "document_id": "doc-41",
+            "chunk_id": "chunk-3",
+            "content": "ORBIT 781",
+            "score": 0.92,
+            "metadata": {
+              "knowledge_id": "kb-12",
+              "external_ref_id": "file-7",
+              "source_file_name": "minutes.txt"
+            },
+            "location": {
+              "version": 1,
+              "type": "text_block",
+              "block": 1,
+              "quote": "ORBIT 781",
+              "occurrence": 1
+            },
+            "citation": {
+              "knowledge_id": "kb-12",
+              "file_id": "file-7",
+              "version_id": "v1",
+              "element_id": "s1",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_metadata",
+      "schema": "SearchPage",
+      "valid": false,
+      "instance": {
+        "generation_id": "g2",
+        "results": [
+          {
+            "document_id": "doc-41",
+            "pack_id": "pack-1",
+            "chunk_id": "chunk-3",
+            "content": "ORBIT 781",
+            "score": 0.92,
+            "metadata": {},
+            "location": {
+              "version": 1,
+              "type": "text_block",
+              "block": 1,
+              "quote": "ORBIT 781",
+              "occurrence": 1
+            },
+            "citation": {
+              "knowledge_id": "kb-12",
+              "file_id": "file-7",
+              "version_id": "v1",
+              "element_id": "s1",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "missing_vector_file",
+      "schema": "VectorPage",
+      "valid": false,
+      "instance": {
+        "object": "vector_store.search_results.page",
+        "data": [
+          {
+            "file_id": "doc-41",
+            "filename": "minutes.txt",
+            "score": 0.92,
+            "attributes": {
+              "knowledge_id": "kb-12",
+              "source_file_name": "minutes.txt",
+              "document_id": "doc-41",
+              "chunk_id": "chunk-3",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "citation": {
+                "knowledge_id": "kb-12",
+                "file_id": "file-7",
+                "version_id": "v1",
+                "element_id": "s1",
+                "location": {
+                  "version": 1,
+                  "type": "text_block",
+                  "block": 1,
+                  "quote": "ORBIT 781",
+                  "occurrence": 1
+                },
+                "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+              }
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "ORBIT 781"
+              }
+            ]
+          }
+        ],
+        "has_more": false,
+        "next_page": null,
+        "search_query": "ORBIT 781",
+        "generation_id": "g2"
+      }
+    },
+    {
+      "id": "location_0",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "type": "text_block",
+        "block": 1,
+        "occurrence": 0,
+        "version": 1
+      }
+    },
+    {
+      "id": "location_1",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "type": "spreadsheet_range",
+        "sheet": "D",
+        "range": "A0",
+        "version": 1
+      }
+    },
+    {
+      "id": "location_2",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "type": "image_region",
+        "version": 1
+      }
+    },
+    {
+      "id": "location_3",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "image_region",
+        "frame": 1,
+        "rect": [
+          0,
+          0,
+          1,
+          1
+        ],
+        "version": 1
+      }
+    },
+    {
+      "id": "location_4",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "type": "image_region",
+        "frame": 1,
+        "rect": [
+          0,
+          0,
+          1,
+          2
+        ],
+        "version": 1
+      }
+    },
+    {
+      "id": "location_5",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "spreadsheet_range",
+        "sheet": "D",
+        "range": "A1:XFD1048576",
+        "version": 1
+      }
+    },
+    {
+      "id": "location_6",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "pptx_slide",
+        "slide": 3,
+        "version": 1
+      }
+    },
+    {
+      "id": "location_7",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "docx_paragraph",
+        "paragraph": 1,
+        "version": 1
+      }
+    },
+    {
+      "id": "location_8",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "docx_table_row",
+        "row": 1,
+        "version": 1
+      }
+    },
+    {
+      "id": "location_9",
+      "schema": "Location",
+      "valid": true,
+      "instance": {
+        "type": "pdf_page",
+        "page": 3,
+        "version": 1
+      }
+    },
+    {
+      "id": "location_10",
+      "schema": "Location",
+      "valid": false,
+      "instance": {
+        "type": "pdf_page",
+        "page": 9007199254740992,
+        "version": 1
+      }
+    },
+    {
+      "id": "kb_editor",
+      "schema": "KnowledgeBase",
+      "valid": true,
+      "instance": {
+        "name": "Test",
+        "knowledge_id": "kb-12",
+        "collection_id": "scope",
+        "retention_days": 45,
+        "effective_role": "editor"
+      }
+    },
+    {
+      "id": "role_missing",
+      "schema": "KnowledgeBase",
+      "valid": false,
+      "instance": {
+        "name": "Test",
+        "knowledge_id": "kb-12",
+        "collection_id": "scope",
+        "retention_days": 45
+      }
+    },
+    {
+      "id": "publisher",
+      "schema": "Attached",
+      "valid": true,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "progress": {
+          "state": "failed",
+          "error": {
+            "code": "PROCESSING_FAILED",
+            "message": "Cannot parse document"
+          },
+          "updated_at": "2027-01-02T08:00:00Z"
+        },
+        "publication": {
+          "version_id": "v1",
+          "generation_id": "g2"
+        },
+        "source": {
+          "external_id": "meeting-12",
+          "source_version": "r2"
+        }
+      }
+    },
+    {
+      "id": "source_missing",
+      "schema": "Attached",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v2",
+        "filename": "minutes.txt",
+        "state": "attached",
+        "etag": "\"e7\"",
+        "progress": {
+          "state": "failed",
+          "error": {
+            "code": "PROCESSING_FAILED",
+            "message": "Cannot parse document"
+          },
+          "updated_at": "2027-01-02T08:00:00Z"
+        },
+        "publication": {
+          "version_id": "v1",
+          "generation_id": "g2"
+        }
+      }
+    },
+    {
+      "id": "retained_source",
+      "schema": "Retained",
+      "valid": false,
+      "instance": {
+        "knowledge_id": "kb-12",
+        "file_id": "file-7",
+        "version_id": "v1",
+        "filename": "minutes.txt",
+        "state": "retained",
+        "etag": "\"v4\"",
+        "deletion_id": "d4",
+        "expires_at": "2027-02-18T12:00:00Z",
+        "source": {
+          "external_id": "meeting-12",
+          "source_version": "r2"
+        }
+      }
+    },
+    {
+      "id": "fts_weight_vector",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "fts_weight": "0.1"
+      }
+    },
+    {
+      "id": "vector_weight_vector",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "vector_weight": -1
+      }
+    },
+    {
+      "id": "trigram_weight_vector",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "trigram_weight": null
+      }
+    },
+    {
+      "id": "candidate_limit_vector",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "candidate_limit": 99
+      }
+    },
+    {
+      "id": "nested_vector_weights",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "ranking_options": {
+          "relrag": {
+            "fts_weight": 0.4
+          }
+        }
+      }
+    },
+    {
+      "id": "nested_invalid_ef",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "ranking_options": {
+          "relrag": {
+            "ef_search": 0
+          }
+        }
+      }
+    },
+    {
+      "id": "vector_gateway_null",
+      "schema": "VectorRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "ranking_options": null
+      }
+    },
+    {
+      "id": "native_options",
+      "schema": "SearchRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "retrieval_mode": "hybrid",
+        "use_query_instruction": true,
+        "ef_search": 128
+      }
+    },
+    {
+      "id": "reindex_without_etag",
+      "schema": "FileVersion",
+      "valid": false,
+      "instance": {
+        "file_id": "file-7",
+        "version_id": "v1"
+      }
+    },
+    {
+      "id": "replacement",
+      "schema": "Upload",
+      "valid": true,
+      "instance": {
+        "external_id": "meeting-12",
+        "source_version": "r2",
+        "filename": "minutes.txt",
+        "media_type": "text/plain",
+        "size_bytes": 9,
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "previous_version_id": "v1",
+        "membership_etag": "\"binding-8\""
+      }
+    },
+    {
+      "id": "old_binding_unchecked",
+      "schema": "Upload",
+      "valid": false,
+      "instance": {
+        "external_id": "meeting-12",
+        "source_version": "r2",
+        "filename": "minutes.txt",
+        "media_type": "text/plain",
+        "size_bytes": 9,
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "previous_version_id": "v1"
+      }
+    },
+    {
+      "id": "creation_etag",
+      "schema": "Upload",
+      "valid": false,
+      "instance": {
+        "external_id": "meeting-12",
+        "source_version": "r1",
+        "filename": "minutes.txt",
+        "media_type": "text/plain",
+        "size_bytes": 9,
+        "sha256": "a746b9980b794e82ec82f648246f8dc7f80da48e1ee02bb1c8601145b6ff5708",
+        "membership_etag": "\"binding-8\""
+      }
+    },
+    {
+      "id": "native_owui",
+      "schema": "SearchRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          },
+          "external_ref_id": {
+            "eq": "file-7"
+          }
+        },
+        "limit": 5,
+        "fusion": "rrf",
+        "candidate_limit": 100,
+        "retrieval_mode": "hybrid",
+        "use_query_instruction": true,
+        "ef_search": 80
+      }
+    },
+    {
+      "id": "weighted",
+      "schema": "SearchRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "fusion": "weighted",
+        "trigram_rerank_limit": 10
+      }
+    },
+    {
+      "id": "invalid_fusion",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "fusion": "bogus"
+      }
+    },
+    {
+      "id": "gateway",
+      "schema": "VectorRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          },
+          "external_ref_id": {
+            "eq": "file-7"
+          }
+        },
+        "max_num_results": 5,
+        "ranking_options": {
+          "relrag": {
+            "retrieval_mode": "hybrid",
+            "use_query_instruction": true,
+            "ef_search": 128
+          }
+        },
+        "rewrite_query": null
+      }
+    },
+    {
+      "id": "gateway_ranker",
+      "schema": "VectorRequest",
+      "valid": true,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "rewrite_query": false,
+        "ranking_options": {
+          "ranker": "auto",
+          "relrag": {
+            "trigram_rerank_limit": 10
+          }
+        }
+      }
+    },
+    {
+      "id": "rewrite_not_supported",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null,
+        "rewrite_query": true
+      }
+    },
+    {
+      "id": "query_array",
+      "schema": "VectorRequest",
+      "valid": false,
+      "instance": {
+        "query": [
+          "one",
+          "two"
+        ],
+        "filters": {
+          "type": "eq",
+          "key": "knowledge_id",
+          "value": "kb-12"
+        },
+        "max_num_results": null
+      }
+    },
+    {
+      "id": "vector_page_no_cursor",
+      "schema": "VectorPage",
+      "valid": false,
+      "instance": {
+        "object": "vector_store.search_results.page",
+        "data": [
+          {
+            "file_id": "doc-41",
+            "filename": "minutes.txt",
+            "score": 0.92,
+            "attributes": {
+              "knowledge_id": "kb-12",
+              "external_ref_id": "file-7",
+              "source_file_name": "minutes.txt",
+              "document_id": "doc-41",
+              "chunk_id": "chunk-3",
+              "location": {
+                "version": 1,
+                "type": "text_block",
+                "block": 1,
+                "quote": "ORBIT 781",
+                "occurrence": 1
+              },
+              "citation": {
+                "knowledge_id": "kb-12",
+                "file_id": "file-7",
+                "version_id": "v1",
+                "element_id": "s1",
+                "location": {
+                  "version": 1,
+                  "type": "text_block",
+                  "block": 1,
+                  "quote": "ORBIT 781",
+                  "occurrence": 1
+                },
+                "href": "https://rag.example.invalid/citations/kb-12/file-7/v1/s1"
+              }
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "ORBIT 781"
+              }
+            ]
+          }
+        ],
+        "has_more": true,
+        "next_page": "page-2",
+        "search_query": "ORBIT 781",
+        "generation_id": "g2"
+      }
+    },
+    {
+      "id": "trigram_too_big",
+      "schema": "SearchRequest",
+      "valid": false,
+      "instance": {
+        "query": "ORBIT 781",
+        "filters": {
+          "knowledge_id": {
+            "eq": "kb-12"
+          }
+        },
+        "limit": 5,
+        "trigram_rerank_limit": 1001
+      }
+    }
+  ]
+}

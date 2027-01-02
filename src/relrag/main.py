@@ -1,6 +1,8 @@
 """Application entry point and composition root."""
 
+import hmac
 import logging
+import os
 import sys
 
 import falcon.asgi
@@ -20,6 +22,10 @@ from relrag.infrastructure.auth.obo import verify_obo_assertion
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
 from relrag.infrastructure.document_parsers.registry import parse_file
 from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
+from relrag.infrastructure.knowledge import catalogue, ingress
+from relrag.infrastructure.knowledge.objects import Originals
+from relrag.infrastructure.knowledge.runtime import configured_domain, reader_pool
+from relrag.infrastructure.knowledge.search import PublishedSearch
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
 from relrag.infrastructure.persistence.postgres.chat_files import PostgresChatFiles
 from relrag.infrastructure.persistence.postgres.chunk_settings import PostgresProfileStore
@@ -44,6 +50,7 @@ from relrag.interfaces.api.resources.documents import (
     DocumentsStreamResource,
 )
 from relrag.interfaces.api.resources.health import HealthResource
+from relrag.interfaces.api.resources.knowledge import KnowledgeResource, TransferApp, register
 from relrag.interfaces.api.resources.migrate import MigrateResource
 from relrag.interfaces.api.resources.models import ModelsResource
 from relrag.interfaces.api.resources.permissions import (
@@ -141,8 +148,23 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
     permission_revoke_resource = PermissionRevokeResource(revoke_permission)
     configurations_resource = ConfigurationsResource(uow_factory)
     models_resource = ModelsResource()
-    search_resource = SearchResource(hybrid_search)
-    vector_store_search_resource = VectorStoreSearchResource(hybrid_search)
+    domain = configured_domain()
+    reader = reader_pool(settings) if domain else None
+    search_control = create_pool(settings.database_url, min_size=1, max_size=6) if domain else None
+    resource = None
+    if domain and reader and search_control:
+        from relrag.infrastructure.document_parsers.registry import supported_extensions
+
+        resource = KnowledgeResource(
+            catalogue, ingress, pool, Originals(domain), supported_extensions(), MAX_OBJECT_BYTES,
+            max(1, int(os.getenv("RELRAG_KB_QUEUE_LIMIT", "10000"))),
+            max(1, int(os.getenv("RELRAG_KB_TRANSFERS", "8"))),
+            max(1, min(6, int(os.getenv("RELRAG_KB_DOWNLOADS", "4")))),
+            PublishedSearch(search_control, reader, domain.name, embedding_provider, settings),
+            hmac.digest(domain.dedup_secret, b"relrag/knowledge-cursors/v1", "sha256"),
+        )
+    search_resource = SearchResource(hybrid_search, resource)
+    vector_store_search_resource = VectorStoreSearchResource(hybrid_search, resource)
     s3_file_resource = S3FileResource(PostgresFileCatalog(pool), permission_checker)
     private_memories = PrivateMemoriesResource(
         PostgresMemoryStore(pool, settings.memory_space, not settings.embedding_model_revision)
@@ -162,11 +184,13 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
     cors_origins = [
         o.strip() for o in settings.cors_origins.split(",") if o.strip()
     ]
-    app = falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Response](
+    app = TransferApp(
         middleware=[
             CORSMiddleware(cors_origins),
             PassthroughResponse(),
             PoolLifespanMiddleware(pool),
+            *([PoolLifespanMiddleware(reader)] if reader else []),
+            *([PoolLifespanMiddleware(search_control)] if search_control else []),
             AuthMiddleware(verify_obo_assertion,
                 keycloak,
                 obo_secret=settings.relrag_obo_hmac_secret,
@@ -256,6 +280,20 @@ def create_relrag_app() -> falcon.asgi.App[falcon.asgi.Request, falcon.asgi.Resp
         property_schema_resource,
     )
 
+    if resource:
+        from botocore.exceptions import BotoCoreError, ClientError
+        from psycopg import OperationalError
+        from psycopg_pool import PoolTimeout
+
+        from relrag.application.knowledge import unavailable as temporary_failure
+        from relrag.interfaces.api.resources.knowledge import rejected
+
+        async def dependency_unavailable(req, resp, ex, params):
+            await rejected(req, resp, temporary_failure(), params)
+
+        for error in (OSError, BotoCoreError, ClientError, OperationalError, PoolTimeout):
+            app.add_error_handler(error, dependency_unavailable)
+        register(app, resource)
     return app
 
 

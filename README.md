@@ -11,6 +11,9 @@ RAG and full-text search framework around PostgreSQL 18 and pgvector.
 - RBAC with configurable permissions
 - [Inline image descriptions via LiteLLM and source anchors](docs/file-chunking.md)
 - [Knowledge memberships, retention and restoration in Open WebUI](docs/knowledge-retention.md)
+- [Independent knowledge bases and the RelRAG Compatible API](docs/compatible-api/relrag-compatible-api.md)
+- [Development stack with PostgreSQL A/B, SeaweedFS and LiteLLM](docs/knowledge-development.md)
+- [Local validation results and limitations](docs/compatible-api/validation.md)
 
 ## License
 

@@ -1,0 +1,36 @@
+# Use explicit scopes. The caller supplies both a gateway credential and a
+# signed delegated subject in X-Pass-X-RelRAG-OBO.
+model_list: []
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  pass_through_endpoints:
+    - &delegated
+      path: /relrag/v1/capabilities
+      target: http://relrag-api:8000/v1/capabilities
+      auth: true
+      forward_headers: false
+      headers:
+        Authorization: Bearer relrag-obo-required
+      include_subpath: false
+      merge_query_params: true
+      methods: [GET]
+    - <<: *delegated
+      path: /relrag/v1/knowledge-bases
+      target: http://relrag-api:8000/v1/knowledge-bases
+      include_subpath: true
+      methods: [GET, POST, PUT, PATCH, DELETE]
+    - <<: *delegated
+      path: /relrag/v1/collections
+      target: http://relrag-api:8000/v1/collections
+      include_subpath: true
+      methods: [POST]
+    - <<: *delegated
+      path: /relrag/v1/vector_stores
+      target: http://relrag-api:8000/v1/vector_stores
+      include_subpath: true
+      methods: [POST]
+    - <<: *delegated
+      path: /relrag/v1/external/files
+      target: http://relrag-api:8000/v1/external/files
+      include_subpath: true
+      methods: [GET, POST, DELETE]

@@ -8,6 +8,9 @@ from relrag.application.use_cases.document.load_document import LoadDocumentUseC
 from relrag.config import get_settings
 from relrag.infrastructure.chunking.recursive_chunker import RecursiveChunker
 from relrag.infrastructure.embedding.provider_factory import create_embedding_provider
+from relrag.infrastructure.knowledge.objects import Originals
+from relrag.infrastructure.knowledge.runtime import configured_domain, reader_pool
+from relrag.infrastructure.knowledge.worker import run as publish_knowledge
 from relrag.infrastructure.permission.permission_checker import RelRAGPermissionChecker
 from relrag.infrastructure.persistence.postgres.bulk import publish
 from relrag.infrastructure.persistence.postgres.connection import create_pool
@@ -27,6 +30,8 @@ async def _run() -> None:
         raise RuntimeError("No S3 ingestion domains are configured")
 
     pool = create_pool(settings.database_url, min_size=2, max_size=20)
+    knowledge_domain = configured_domain()
+    reader = reader_pool(settings) if knowledge_domain else None
     await pool.open()
     try:
         uow_factory = create_uow_factory(pool)
@@ -40,6 +45,13 @@ async def _run() -> None:
             checkpoint_factory=partial(PostgresEmbeddingBatches, pool),
         )
         tasks = []
+        if knowledge_domain and reader:
+            await reader.open()
+            tasks.append(
+                asyncio.create_task(
+                    publish_knowledge(pool, reader, Originals(knowledge_domain), settings)
+                )
+            )
         for domain in domains:
             worker = S3IngestionWorker(pool, domain, load_document)
             if worker.poll_interval is None:
@@ -47,6 +59,8 @@ async def _run() -> None:
             tasks.append(asyncio.create_task(worker.run()))
         await asyncio.gather(*tasks)
     finally:
+        if reader:
+            await reader.close()
         await pool.close()
 
 

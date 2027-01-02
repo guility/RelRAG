@@ -1,0 +1,1010 @@
+openapi: 3.1.0
+info:
+  title: RelRAG Compatible API
+  version: 0.2.0-draft
+  description: |
+    Проект переносимого профиля. Адрес сервера выбирает клиент.
+    Версия проекта спецификации независима от префикса HTTP /v1.
+    Маршруты с x-status proposed ещё предстоит реализовать.
+    Профили с x-status extended сохраняют действующий путь и уточняют поля.
+    Внешняя ссылка и идентификатор сами по себе не дают доступа.
+security:
+  - bearer: []
+paths:
+  /v1/capabilities:
+    get:
+      x-status: proposed
+      operationId: getCapabilities
+      summary: Получить версию профиля и фактические ограничения
+      responses:
+        '200':
+          description: Возможности данного сервера
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Capabilities' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases:
+    get:
+      x-status: proposed
+      operationId: listKnowledgeBases
+      summary: Перечислить доступные БЗ
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+      responses:
+        '200':
+          description: Только видимые базы, без подсказок о чужих БЗ
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items: { $ref: '#/components/schemas/KnowledgeBase' }
+                  next_cursor: { type: [string, 'null'], minLength: 1 }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+    post:
+      x-status: proposed
+      operationId: createKnowledgeBase
+      description: При потере ответа повторить POST с прежним Idempotency-Key и тем же телом. Успешный повтор после фиксации возвращает 200 и тот же knowledge_id. Имя БЗ может повторяться.
+      summary: Создать независимую БЗ с ограниченным начальным доступом
+      parameters:
+        - { $ref: '#/components/parameters/Idempotency' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { $ref: '#/components/schemas/NonBlank' }
+      responses:
+        '201': { $ref: '#/components/responses/Base' }
+        '200': { $ref: '#/components/responses/Base' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+    get:
+      x-status: proposed
+      operationId: getKnowledgeBase
+      summary: Прочитать настройки и идентификатор области поиска
+      responses:
+        '200': { $ref: '#/components/responses/Base' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+    patch:
+      x-status: proposed
+      operationId: changeSettings
+      summary: Изменить срок хранения новых удалений с проверкой редакции
+      parameters:
+        - { $ref: '#/components/parameters/Match' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [retention_days]
+              properties:
+                retention_days: { type: integer, minimum: 1, maximum: 3650 }
+      responses:
+        '200': { $ref: '#/components/responses/Base' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/permissions:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+    get:
+      x-status: proposed
+      operationId: getAccessPolicy
+      summary: Получить текущую редакцию правил доступа
+      responses:
+        '200': { $ref: '#/components/responses/Policy' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      x-status: proposed
+      operationId: replaceAccessPolicy
+      summary: Записать полный набор правил при совпадении ETag
+      parameters:
+        - { $ref: '#/components/parameters/Match' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Policy' }
+      responses:
+        '200': { $ref: '#/components/responses/Policy' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/uploads/{operation_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/Operation' }
+    put:
+      x-status: proposed
+      operationId: uploadOriginal
+      summary: Передать оригинал одной версии потоком и получить квитанцию
+      description: Метаданные передаются первыми. Издатель определяется по аутентификации. Один идентификатор операции на все повторы.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [metadata, file]
+              properties:
+                metadata: { $ref: '#/components/schemas/Upload' }
+                file: { type: string, format: binary }
+            encoding:
+              metadata: { contentType: application/json }
+              file: { contentType: application/octet-stream }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '200': { $ref: '#/components/responses/Operation' }
+        '409': { $ref: '#/components/responses/Error' }
+        '413': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/operations/{operation_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/Operation' }
+    get:
+      x-status: proposed
+      operationId: getOperation
+      summary: Проверить состояние версии без повторной передачи файла
+      responses:
+        '200': { $ref: '#/components/responses/Operation' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/operations/statuses:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+    post:
+      x-status: proposed
+      operationId: batchOperations
+      summary: Получить один результат на каждый запрошенный ID в исходном порядке
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/BatchRequest' }
+      responses:
+        '200':
+          description: Недоступный ID неотличим от неизвестного
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Batch' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/reindex/{operation_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/Operation' }
+    put:
+      x-status: proposed
+      operationId: reindexVersion
+      summary: Переиндексировать указанную версию без повторной передачи оригинала
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/FileVersion' }
+      responses:
+        '202': { $ref: '#/components/responses/Accepted' }
+        '200': { $ref: '#/components/responses/Operation' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/files:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+    get:
+      x-status: proposed
+      operationId: listFiles
+      summary: Прочитать связи с состоянием публикации или записи корзины для редактора
+      parameters:
+        - { $ref: '#/components/parameters/Cursor' }
+        - name: state
+          in: query
+          description: По умолчанию активные связи. Корзина доступна редактору или администратору этой БЗ.
+          schema: { enum: [attached, retained], default: attached }
+      responses:
+        '200':
+          description: Страница записей
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      oneOf:
+                        - { $ref: '#/components/schemas/Attached' }
+                        - { $ref: '#/components/schemas/Retained' }
+                  next_cursor: { type: [string, 'null'], minLength: 1 }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/files/{file_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/File' }
+    get:
+      x-status: proposed
+      operationId: getFileStatus
+      summary: Прочитать последнюю принятую версию и отдельно действующую публикацию по праву чтения БЗ
+      responses:
+        '200': { $ref: '#/components/responses/Attached' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+    put:
+      x-status: proposed
+      operationId: attachVersion
+      summary: Присоединить доступную версию к БЗ с отдельной проверкой полномочий
+      parameters:
+        - { $ref: '#/components/parameters/Idempotency' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_knowledge_id, version_id]
+              additionalProperties: false
+              properties:
+                source_knowledge_id: { $ref: '#/components/schemas/Id' }
+                version_id: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200': { $ref: '#/components/responses/Attached' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+    delete:
+      x-status: proposed
+      operationId: detachFile
+      summary: Удалить только связь с этой БЗ. При последней связи включить срок восстановления
+      parameters:
+        - { $ref: '#/components/parameters/Idempotency' }
+        - { $ref: '#/components/parameters/Match' }
+      responses:
+        '200':
+          description: Результат снятия связи на момент выполнения команды
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/Detached' }
+                  - { $ref: '#/components/schemas/Retained' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/files/{file_id}/restore:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/File' }
+    post:
+      x-status: proposed
+      operationId: restoreFile
+      summary: Восстановить последнюю связь от лица действующего редактора этой БЗ
+      parameters:
+        - { $ref: '#/components/parameters/Idempotency' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deletion_id]
+              additionalProperties: false
+              properties:
+                deletion_id: { $ref: '#/components/schemas/Id' }
+      responses:
+        '200': { $ref: '#/components/responses/Attached' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/files/{file_id}/versions/{version_id}/original:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/File' }
+      - { $ref: '#/components/parameters/Version' }
+    get:
+      x-status: proposed
+      operationId: downloadVersion
+      summary: Получить оригинал принятой версии с повторной проверкой доступа
+      parameters:
+        - name: Range
+          in: header
+          schema: { type: string, example: 'bytes=0-511' }
+        - name: If-None-Match
+          in: header
+          schema: { type: string }
+      responses:
+        '200':
+          description: Весь оригинал
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '206':
+          description: Один диапазон оригинала
+          headers:
+            ETag: { $ref: '#/components/headers/ETag' }
+            Content-Range:
+              required: true
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        '304': { description: Права подтверждены повторно и версия не изменилась }
+        '416': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/knowledge-bases/{knowledge_id}/files/{file_id}/versions/{version_id}/elements/{element_id}:
+    parameters:
+      - { $ref: '#/components/parameters/KB' }
+      - { $ref: '#/components/parameters/File' }
+      - { $ref: '#/components/parameters/Version' }
+      - name: element_id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    get:
+      x-status: proposed
+      operationId: getElement
+      summary: Получить выбранный элемент с точной позицией и ссылкой на просмотр
+      responses:
+        '200':
+          description: Элемент, доступный текущему субъекту
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Element' }
+        '409': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/collections/{collection_id}/search:
+    parameters:
+      - name: collection_id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    post:
+      x-status: extended
+      operationId: searchCollection
+      summary: Выполнить поиск по БЗ через действующий маршрут коллекции
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SearchRequest' }
+      responses:
+        '200':
+          description: Ранжированные элементы одной согласованной версии выдачи
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SearchPage' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+  /v1/vector_stores/{vector_store_id}/search:
+    parameters:
+      - name: vector_store_id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/Id' }
+    post:
+      x-status: extended
+      operationId: searchVectorStore
+      summary: Дополнительный профиль совместимости с клиентами Vector Stores
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/VectorRequest' }
+      responses:
+        '200':
+          description: Совместимое представление результатов
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VectorPage' }
+        '429': { $ref: '#/components/responses/Busy' }
+        '503': { $ref: '#/components/responses/Busy' }
+        default: { $ref: '#/components/responses/Error' }
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: Подтверждённая пользовательская или служебная идентичность. Конкретный издатель и шлюз не входят в контракт.
+  parameters:
+    KB:
+      name: knowledge_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+    Operation:
+      name: operation_id
+      in: path
+      required: true
+      description: UUID, выбранный клиентом до отправки, один для всех повторов
+      schema: { $ref: '#/components/schemas/OperationId' }
+    File:
+      name: file_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+    Version:
+      name: version_id
+      in: path
+      required: true
+      schema: { $ref: '#/components/schemas/Id' }
+    Cursor:
+      name: cursor
+      in: query
+      schema: { type: string, minLength: 1 }
+    Match:
+      name: If-Match
+      in: header
+      required: true
+      description: Сильный ETag текущей редакции ресурса
+      schema: { $ref: '#/components/schemas/StrongETag' }
+    Idempotency:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema: { $ref: '#/components/schemas/OperationId' }
+  headers:
+    ETag:
+      required: true
+      description: Непрозрачный идентификатор редакции в двойных кавычках
+      schema: { $ref: '#/components/schemas/StrongETag' }
+  responses:
+    Base:
+      description: Текущая редакция БЗ
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/KnowledgeBase' }
+    Policy:
+      description: Действующие правила доступа
+      headers:
+        ETag: { $ref: '#/components/headers/ETag' }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Policy' }
+    Attached:
+      description: Активная связь, статус последней работы и обслуживаемая версия
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Attached' }
+    Accepted:
+      description: Оригинал и работа устойчиво зарегистрированы. Готовность поиска проверяется отдельно.
+      headers:
+        Location:
+          required: true
+          schema: { type: string, format: uri-reference }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Accepted' }
+    Operation:
+      description: Состояние операции на момент проверки
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Operation' }
+    Busy:
+      description: Временный отказ. После Retry-After проверить загрузку или переиндексацию по UUID. Для создания БЗ и команд связи повторить исходный запрос с тем же Idempotency-Key, телом и условиями. Для изменения правил и настроек перечитать ресурс. Для чтения повторить запрос.
+      headers:
+        Retry-After:
+          required: true
+          schema: { type: integer, minimum: 1 }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Error:
+      description: Структурированная ошибка
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    NonBlank:
+      type: string
+      pattern: '\S'
+    Id:
+      $ref: '#/components/schemas/NonBlank'
+      description: Непрозрачный идентификатор. Не содержит секретов.
+    StrongETag:
+      type: string
+      pattern: '^"[A-Za-z0-9._~-]+"$'
+    Link:
+      type: string
+      format: uri-reference
+      pattern: '^(https://[A-Za-z0-9.-]+(:[0-9]+)?/|/)[A-Za-z0-9._~%-][A-Za-z0-9._~%/-]*$'
+      description: Разрешённый HTTPS адрес либо абсолютный путь на том же сервере. Проверка получателя и нормализованного пути обязательна.
+    OperationId:
+      type: string
+      format: uuid
+      pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    Digest:
+      type: string
+      pattern: '^[a-f0-9]{64}$'
+    Capabilities:
+      type: object
+      required: [contract, version, profiles, extensions, max_batch_size, max_file_bytes]
+      properties:
+        contract: { const: RelRAG Compatible API }
+        version: { const: 0.2.0-draft }
+        profiles:
+          type: array
+          uniqueItems: true
+          contains: { const: core }
+          items: { $ref: '#/components/schemas/NonBlank' }
+        extensions:
+          type: array
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/NonBlank' }
+          contains: { const: txt }
+          description: Расширения поддерживаемых файлов без точки
+        max_batch_size: { type: integer, minimum: 1 }
+        max_file_bytes: { type: integer, minimum: 1 }
+    KnowledgeBase:
+      type: object
+      required: [knowledge_id, collection_id, name, retention_days, effective_role]
+      properties:
+        effective_role: { enum: [viewer, editor, admin] }
+        knowledge_id: { $ref: '#/components/schemas/Id' }
+        collection_id:
+          $ref: '#/components/schemas/Id'
+          description: Логическая область маршрута поиска. Может совпадать с knowledge_id.
+        name: { $ref: '#/components/schemas/NonBlank' }
+        retention_days: { type: integer, minimum: 1, maximum: 3650, default: 45 }
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [grants]
+      properties:
+        grants:
+          type: object
+          description: Канонический ID субъекта служит ключом. Дубли JSON-ключей отклоняются до разбора.
+          minProperties: 1
+          propertyNames: { $ref: '#/components/schemas/Id' }
+          additionalProperties: { enum: [viewer, editor, admin] }
+          not:
+            additionalProperties:
+              not: { const: admin }
+    Upload:
+      type: object
+      required: [external_id, source_version, filename, media_type, size_bytes, sha256]
+      additionalProperties: false
+      properties:
+        external_id: { $ref: '#/components/schemas/NonBlank' }
+        source_version: { $ref: '#/components/schemas/NonBlank' }
+        previous_version_id: { $ref: '#/components/schemas/Id' }
+        membership_etag: { $ref: '#/components/schemas/StrongETag' }
+        filename: { $ref: '#/components/schemas/NonBlank' }
+        media_type: { $ref: '#/components/schemas/NonBlank' }
+        size_bytes: { type: integer, minimum: 1 }
+        sha256: { $ref: '#/components/schemas/Digest' }
+      dependentRequired:
+        previous_version_id: [membership_etag]
+        membership_etag: [previous_version_id]
+    FileVersion:
+      type: object
+      required: [file_id, version_id, membership_etag]
+      additionalProperties: false
+      properties:
+        membership_etag: { $ref: '#/components/schemas/StrongETag' }
+        file_id: { $ref: '#/components/schemas/Id' }
+        version_id: { $ref: '#/components/schemas/Id' }
+    Progress:
+      type: object
+      required: [state, updated_at]
+      properties:
+        state:
+          enum: [accepted, processing, indexing, awaiting_publication, published, failed]
+        updated_at: { type: string, format: date-time }
+        stage: { $ref: '#/components/schemas/NonBlank' }
+        attempt: { type: integer, minimum: 1 }
+        next_attempt_at: { type: string, format: date-time }
+        error: { $ref: '#/components/schemas/Problem' }
+      allOf:
+        - if: { properties: { state: { const: failed } } }
+          then:
+            required: [error]
+            not: { required: [next_attempt_at] }
+          else:
+            dependentRequired:
+              error: [next_attempt_at]
+        - if: { required: [next_attempt_at] }
+          then:
+            required: [error, stage, attempt]
+            properties:
+              state: { enum: [processing, indexing, awaiting_publication] }
+        - if: { properties: { state: { enum: [processing, indexing, awaiting_publication] } } }
+          then: { required: [stage, attempt] }
+    Operation:
+      type: object
+      required: [knowledge_id, operation_id, kind, state, original_available, searchable, updated_at]
+      properties:
+        operation_id: { $ref: '#/components/schemas/OperationId' }
+        canonical_operation_id: { $ref: '#/components/schemas/OperationId' }
+        knowledge_id: { $ref: '#/components/schemas/Id' }
+        kind: { enum: [upload, reindex] }
+        file_id: { $ref: '#/components/schemas/Id' }
+        version_id: { $ref: '#/components/schemas/Id' }
+        sha256: { $ref: '#/components/schemas/Digest' }
+        generation_id: { $ref: '#/components/schemas/Id' }
+        state:
+          enum: [receiving, accepted, processing, indexing, awaiting_publication, published, failed, superseded, withdrawn]
+        original_available: { type: boolean }
+        searchable: { type: boolean }
+        received_bytes: { type: integer, minimum: 0 }
+        updated_at: { type: string, format: date-time }
+        accepted_at: { type: string, format: date-time }
+        published_at: { type: string, format: date-time }
+      allOf:
+        - if: { properties: { state: { enum: [receiving, withdrawn, superseded] } } }
+          then:
+            properties:
+              original_available: { const: false }
+            not:
+              anyOf:
+                - { required: [error] }
+                - { required: [next_attempt_at] }
+                - { required: [stage] }
+                - { required: [attempt] }
+                - { required: [sha256] }
+                - { required: [file_id] }
+                - { required: [version_id] }
+                - { required: [accepted_at] }
+          else:
+            $ref: '#/components/schemas/Progress'
+            required: [file_id, version_id, sha256, accepted_at]
+            properties:
+              original_available: { const: true }
+        - if: { properties: { state: { const: published } } }
+          then:
+            required: [generation_id, published_at]
+            properties:
+              searchable: { const: true }
+          else:
+            properties:
+              searchable: { const: false }
+            not:
+              anyOf:
+                - { required: [generation_id] }
+                - { required: [published_at] }
+        - if: { required: [received_bytes] }
+          then: { properties: { state: { const: receiving } } }
+        - if: { properties: { state: { const: receiving } } }
+          then: { properties: { kind: { const: upload } } }
+    Accepted:
+      allOf:
+        - { $ref: '#/components/schemas/Operation' }
+        - type: object
+          properties:
+            state: { const: accepted }
+    BatchRequest:
+      type: object
+      additionalProperties: false
+      required: [operation_ids]
+      properties:
+        operation_ids:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: { $ref: '#/components/schemas/OperationId' }
+    Batch:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items:
+            oneOf:
+              - { $ref: '#/components/schemas/Operation' }
+              - type: object
+                additionalProperties: false
+                required: [operation_id, error]
+                properties:
+                  operation_id: { $ref: '#/components/schemas/OperationId' }
+                  error:
+                    allOf:
+                      - { $ref: '#/components/schemas/Problem' }
+                      - properties:
+                          code: { const: NOT_FOUND }
+    Membership:
+      type: object
+      additionalProperties: false
+      required: [knowledge_id, file_id, version_id, filename, state, etag]
+      properties:
+        knowledge_id: { $ref: '#/components/schemas/Id' }
+        file_id: { $ref: '#/components/schemas/Id' }
+        version_id: { $ref: '#/components/schemas/Id' }
+        filename: { $ref: '#/components/schemas/NonBlank' }
+        etag: { $ref: '#/components/schemas/StrongETag' }
+        state: { enum: [attached, detached, retained] }
+        expires_at: { type: string, format: date-time }
+        deletion_id: { $ref: '#/components/schemas/Id' }
+        source:
+          description: Идентификаторы для замены в исходной БЗ видны только издателю с правом записи. Для остальных null.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [external_id, source_version]
+              properties:
+                external_id: { $ref: '#/components/schemas/NonBlank' }
+                source_version: { $ref: '#/components/schemas/NonBlank' }
+        progress: { $ref: '#/components/schemas/Progress' }
+        publication:
+          oneOf:
+            - type: 'null'
+            - type: object
+              required: [version_id, generation_id]
+              properties:
+                version_id: { $ref: '#/components/schemas/Id' }
+                generation_id: { $ref: '#/components/schemas/Id' }
+      allOf:
+        - if: { properties: { state: { const: retained } } }
+          then: { required: [expires_at, deletion_id] }
+          else:
+            not:
+              anyOf:
+                - { required: [expires_at] }
+                - { required: [deletion_id] }
+        - if: { properties: { state: { const: attached } } }
+          then:
+            required: [progress, publication, source]
+            if: { properties: { progress: { properties: { state: { const: published } } } } }
+            then: { properties: { publication: { type: object } } }
+          else:
+            not:
+              anyOf:
+                - { required: [progress] }
+                - { required: [source] }
+                - { required: [publication] }
+    Attached:
+      allOf:
+        - { $ref: '#/components/schemas/Membership' }
+        - { properties: { state: { const: attached } } }
+    Retained:
+      allOf:
+        - { $ref: '#/components/schemas/Membership' }
+        - { properties: { state: { const: retained } } }
+    Detached:
+      allOf:
+        - { $ref: '#/components/schemas/Membership' }
+        - { properties: { state: { const: detached } } }
+    Position:
+      type: integer
+      minimum: 1
+      maximum: 9007199254740991
+    Location:
+      type: object
+      required: [version, type]
+      properties:
+        version: { const: 1 }
+        type: { enum: [text_block, pdf_page, pptx_slide, docx_paragraph, docx_table_row, spreadsheet_range, image_region] }
+        block: { $ref: '#/components/schemas/Position' }
+        page: { $ref: '#/components/schemas/Position' }
+        slide: { $ref: '#/components/schemas/Position' }
+        paragraph: { $ref: '#/components/schemas/Position' }
+        row: { $ref: '#/components/schemas/Position' }
+        frame: { $ref: '#/components/schemas/Position' }
+        occurrence: { $ref: '#/components/schemas/Position' }
+        quote: { type: string }
+        rect:
+          type: array
+          minItems: 4
+          maxItems: 4
+          items: { type: number, minimum: 0, maximum: 1 }
+        sheet: { $ref: '#/components/schemas/NonBlank' }
+        range:
+          type: string
+          pattern: '^[A-Za-z]{1,3}[1-9][0-9]{0,6}(:[A-Za-z]{1,3}[1-9][0-9]{0,6})?$'
+      allOf:
+        - if: { properties: { type: { const: text_block } } }
+          then: { required: [block] }
+        - if: { properties: { type: { const: pdf_page } } }
+          then: { required: [page] }
+        - if: { properties: { type: { const: pptx_slide } } }
+          then: { required: [slide] }
+        - if: { properties: { type: { const: docx_paragraph } } }
+          then: { required: [paragraph] }
+        - if: { properties: { type: { const: docx_table_row } } }
+          then: { required: [row] }
+        - if: { properties: { type: { const: spreadsheet_range } } }
+          then: { required: [sheet, range] }
+        - if: { properties: { type: { const: image_region } } }
+          then: { required: [frame] }
+    Citation:
+      type: object
+      required: [knowledge_id, file_id, version_id, element_id, location, href]
+      properties:
+        knowledge_id: { $ref: '#/components/schemas/Id' }
+        file_id: { $ref: '#/components/schemas/Id' }
+        version_id: { $ref: '#/components/schemas/Id' }
+        element_id: { $ref: '#/components/schemas/Id' }
+        location: { $ref: '#/components/schemas/Location' }
+        href: { $ref: '#/components/schemas/Link' }
+    Element:
+      type: object
+      required: [citation, bibliography]
+      anyOf:
+        - { required: [text] }
+        - { required: [asset_href] }
+      properties:
+        citation: { $ref: '#/components/schemas/Citation' }
+        bibliography:
+          type: object
+          required: [title]
+          properties:
+            title: { type: string, minLength: 1 }
+        text: { type: string, minLength: 1 }
+        asset_href: { $ref: '#/components/schemas/Link' }
+    Equality:
+      type: object
+      required: [eq]
+      additionalProperties: false
+      properties:
+        eq: { $ref: '#/components/schemas/Id' }
+    Filters:
+      type: object
+      required: [knowledge_id]
+      additionalProperties: false
+      properties:
+        knowledge_id: { $ref: '#/components/schemas/Equality' }
+        external_ref_id: { $ref: '#/components/schemas/Equality' }
+    HitMetadata:
+      type: object
+      required: [knowledge_id, external_ref_id, source_file_name]
+      properties:
+        knowledge_id: { $ref: '#/components/schemas/Id' }
+        external_ref_id: { $ref: '#/components/schemas/Id' }
+        source_file_name: { $ref: '#/components/schemas/NonBlank' }
+    SearchOptions:
+      type: object
+      properties:
+        retrieval_mode: { enum: [hybrid, vector, fts, trigram], default: hybrid }
+        use_query_instruction: { type: boolean, default: true }
+        ef_search: { type: integer, minimum: 40, maximum: 1000, description: Только целочисленная запись в JSON }
+        trigram_rerank_limit: { type: integer, minimum: 0, maximum: 1000 }
+    SearchRequest:
+      type: object
+      allOf:
+        - { $ref: '#/components/schemas/SearchOptions' }
+      unevaluatedProperties: false
+      required: [query, filters]
+      properties:
+        query: { type: string, minLength: 1, pattern: '\S' }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 10 }
+        candidate_limit: { type: integer, minimum: 1, maximum: 1000, default: 100 }
+        fusion: { enum: [rrf, weighted], default: rrf }
+        vector_weight: { type: number, minimum: 0 }
+        fts_weight: { type: number, minimum: 0 }
+        trigram_weight: { type: number, minimum: 0 }
+        filters: { $ref: '#/components/schemas/Filters' }
+    SearchPage:
+      type: object
+      required: [generation_id, results]
+      properties:
+        generation_id: { $ref: '#/components/schemas/Id' }
+        results:
+          type: array
+          items:
+            type: object
+            required: [document_id, pack_id, chunk_id, content, score, metadata, location, citation]
+            properties:
+              document_id: { $ref: '#/components/schemas/Id' }
+              pack_id: { $ref: '#/components/schemas/Id' }
+              chunk_id: { $ref: '#/components/schemas/Id' }
+              content: { $ref: '#/components/schemas/NonBlank' }
+              score: { type: number }
+              metadata: { $ref: '#/components/schemas/HitMetadata' }
+              location: { $ref: '#/components/schemas/Location' }
+              citation: { $ref: '#/components/schemas/Citation' }
+    VectorRequest:
+      type: object
+      required: [query, filters]
+      additionalProperties: false
+      properties:
+        rewrite_query: { enum: [false, null] }
+        ranking_options:
+          type: [object, 'null']
+          additionalProperties: false
+          properties:
+            ranker: { const: auto }
+            relrag:
+              allOf:
+                - { $ref: '#/components/schemas/SearchOptions' }
+              unevaluatedProperties: false
+        query: { type: string, minLength: 1, pattern: '\S' }
+        max_num_results: { type: [integer, 'null'], minimum: 1, maximum: 100, default: 10 }
+        filters:
+          oneOf:
+            - { $ref: '#/components/schemas/Filters' }
+            - type: object
+              required: [type, key, value]
+              additionalProperties: false
+              properties:
+                type: { const: eq }
+                key: { const: knowledge_id }
+                value: { $ref: '#/components/schemas/Id' }
+    VectorPage:
+      type: object
+      required: [object, search_query, data, has_more, next_page, generation_id]
+      properties:
+        generation_id: { $ref: '#/components/schemas/Id' }
+        object: { const: vector_store.search_results.page }
+        search_query: { type: string }
+        has_more: { const: false }
+        next_page: { type: 'null' }
+        data:
+          type: array
+          items:
+            type: object
+            required: [file_id, filename, score, content, attributes]
+            properties:
+              file_id: { $ref: '#/components/schemas/Id' }
+              filename: { $ref: '#/components/schemas/NonBlank' }
+              score: { type: number }
+              content:
+                type: array
+                minItems: 1
+                items:
+                  type: object
+                  required: [type, text]
+                  properties:
+                    type: { const: text }
+                    text: { $ref: '#/components/schemas/NonBlank' }
+              attributes:
+                $ref: '#/components/schemas/HitMetadata'
+                required: [document_id, chunk_id, location, citation]
+                properties:
+                  document_id: { $ref: '#/components/schemas/Id' }
+                  chunk_id: { $ref: '#/components/schemas/Id' }
+                  location: { $ref: '#/components/schemas/Location' }
+                  citation: { $ref: '#/components/schemas/Citation' }
+    Problem:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: string, pattern: '^[A-Z][A-Z0-9_]*$' }
+        message: { $ref: '#/components/schemas/NonBlank' }
+        details: { type: object }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/Problem' }

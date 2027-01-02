@@ -21,7 +21,17 @@ class PassthroughResponse:
         req_succeeded: bool,
     ) -> None:
         route = req.uri_template or req.path
-        if resp.status_code >= 400 and route.startswith("/v1/") and not route.startswith("/v1/vector_stores"):
+        vector = route.startswith("/v1/vector_stores/")
+        if (vector or route.startswith(("/v1/knowledge-bases", "/v1/external/"))
+                or route in ("/v1/capabilities", "/v1/collections/{collection_id}/search",
+                             "/v1/collections/{collection_id}/external/knowledge-memberships")):
+            # The gateway URL does not identify the subject or current ACL.
+            resp.set_header("Cache-Control", "private, no-store")
+            if resp.status_code in (429, 503) and not resp.get_header("Retry-After"):
+                resp.set_header("Retry-After", "2")
+        if resp.status_code >= 400 and route.startswith("/v1/") and (
+            not vector or getattr(req.context, "knowledge_profile", False)
+        ):
             payload = resp.media
             if payload is None and resp.data:
                 try:
@@ -39,8 +49,6 @@ class PassthroughResponse:
         ):
             return
 
-        # The gateway URL does not identify the delegated user or their current ACL.
-        resp.set_header("Cache-Control", "private, no-store")
         if not req_succeeded or not 200 <= resp.status_code < 300 or resp.media is None:
             return
 

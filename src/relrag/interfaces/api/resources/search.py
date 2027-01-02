@@ -1,5 +1,6 @@
 """Search API resource."""
 
+import sys
 from typing import Literal
 from uuid import UUID
 
@@ -13,6 +14,7 @@ from relrag.application.use_cases.search.hybrid_search import (
 from relrag.domain.exceptions import PermissionDenied
 from relrag.interfaces.api.errors import forbidden
 from relrag.interfaces.api.middleware.auth import RequestUser
+from relrag.interfaces.api.resources.knowledge import KnowledgeResource
 
 
 def parse_benchmark_embedding(
@@ -109,8 +111,9 @@ def authorize_managed_search(
 class SearchResource:
     """POST /v1/collections/{id}/search - hybrid search."""
 
-    def __init__(self, hybrid_search: HybridSearchUseCase) -> None:
+    def __init__(self, hybrid_search: HybridSearchUseCase, knowledge: KnowledgeResource | None = None) -> None:
         self._hybrid_search = hybrid_search
+        self._knowledge = knowledge
 
     async def on_post(
         self,
@@ -133,6 +136,9 @@ class SearchResource:
             vector_weight = body.get("vector_weight", 0.6)
             fts_weight = body.get("fts_weight", 0.25)
             trigram_weight = body.get("trigram_weight", 0.15)
+            weights = (vector_weight, fts_weight, trigram_weight)
+            if any(type(w) not in (int, float) or not 0 <= w <= sys.float_info.max for w in weights):
+                raise ValueError("Weights must be finite non-negative numbers")
             limit = body.get("limit", 10)
             filters, requested_knowledge_id = parse_search_filters(body.get("filters"))
             candidate_limit = body.get("candidate_limit", 100)
@@ -178,6 +184,11 @@ class SearchResource:
             resp.media = {"error": "Invalid collection ID"}
             return
 
+        if self._knowledge:
+            page = await self._knowledge.search(req, coll_id, body, filters, limit)
+            if page is not None:
+                resp.media = page
+                return
         try:
             results = await self._hybrid_search.execute(
                 user.user_id,

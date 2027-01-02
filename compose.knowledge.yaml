@@ -1,0 +1,178 @@
+# Local development only. See docs/knowledge-development.md.
+name: relrag-knowledge
+
+x-postgres: &pg pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+x-database: &database
+  POSTGRES_PASSWORD: ${KB_PG_PASSWORD:?Generate development secrets}
+  POSTGRES_DB: relrag
+x-local: &local
+  image: relrag-local:knowledge
+  pull_policy: never
+x-storage: &storage
+  AWS_EC2_METADATA_DISABLED: "true"
+  RELRAG_PUBLIC_COLLECTION_ID: c97613e4-5130-42fe-a956-19f24696d510
+  RELRAG_PUBLIC_S3_ENDPOINT: http://relrag-s3:8333
+  RELRAG_PUBLIC_S3_ACCESS_KEY: local-relrag
+  RELRAG_PUBLIC_S3_SECRET_KEY: ${KB_S3_SECRET:?Generate development secrets}
+  RELRAG_PUBLIC_DEDUP_SECRET: ${KB_DEDUP_SECRET:?Generate development secrets}
+x-app: &app
+  <<: *storage
+  DATABASE_URL: postgresql://postgres:${KB_PG_PASSWORD}@postgres:5432/relrag
+  RELRAG_READER_DATABASE_URL: postgresql://postgres:${KB_PG_PASSWORD}@reader:5432/relrag
+  RELRAG_COMPATIBLE_API: "true"
+  RELRAG_SYNC_STANDBY_NAME: relrag_reader
+  RELRAG_REQUIRE_PASSTHROUGH: "true"
+  RELRAG_S3_POLL_INTERVAL_SECONDS: "2"
+  EMBEDDING_PROVIDER: hashing
+  EMBEDDING_MODEL: local-hashing
+  EMBEDDING_DIMENSIONS: "1024"
+x-health: &health
+  interval: 3s
+  timeout: 5s
+  retries: 40
+
+services:
+  postgres:
+    image: *pg
+    environment: *database
+    volumes:
+      - writer-data:/var/lib/postgresql
+      - ./scripts/knowledge/init-replication.sh:/docker-entrypoint-initdb.d/10-replication.sh:ro
+    command: [postgres, -c, wal_level=replica, -c, max_wal_senders=6, -c, wal_keep_size=256MB]
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'test "$$(cat /proc/1/comm)" = postgres && pg_isready -U postgres -d relrag']
+
+  reader:
+    image: *pg
+    environment: *database
+    volumes: [reader-data:/var/lib/postgresql]
+    depends_on:
+      postgres: {condition: service_healthy}
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        install -d -m 0700 -o postgres -g postgres "$$PGDATA"
+        export PGPASSWORD="$$POSTGRES_PASSWORD"
+        if ! test -f "$$PGDATA/PG_VERSION"; then
+          gosu postgres pg_basebackup -d 'host=postgres user=postgres application_name=relrag_reader' -D "$$PGDATA" -X stream -R
+        fi
+        test -f "$$PGDATA/standby.signal"
+        exec gosu postgres postgres -D "$$PGDATA" -c hot_standby=on -c max_wal_senders=6 -c wal_receiver_status_interval=1s
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'test "$$(psql -U postgres -d relrag -Atqc "SELECT pg_is_in_recovery()")" = t']
+
+  enable-sync:
+    image: *pg
+    environment:
+      PGHOST: postgres
+      PGUSER: postgres
+      PGDATABASE: relrag
+      PGPASSWORD: ${KB_PG_PASSWORD}
+    depends_on:
+      reader: {condition: service_healthy}
+    entrypoint: [bash, -ec]
+    command:
+      - |
+        psql -v ON_ERROR_STOP=1 -c "ALTER SYSTEM SET synchronous_standby_names='FIRST 1 (relrag_reader)'"
+        psql -v ON_ERROR_STOP=1 -c 'SELECT pg_reload_conf()'
+        for attempt in {1..60}; do
+          test "$$(psql -Atqc "SELECT count(*) FROM pg_stat_replication WHERE application_name='relrag_reader' AND sync_state='sync' AND state='streaming'")" = 1 && exit 0
+          sleep 1
+        done
+        exit 1
+
+  s3-policy:
+    <<: *local
+    environment:
+      BOOTSTRAP_SECRET: ${KB_S3_ADMIN_SECRET:?Generate development secrets}
+      CLIENT_SECRET: ${KB_S3_SECRET}
+    volumes:
+      - s3-config:/policy
+      - ./scripts/knowledge/configure-s3.py:/configure.py:ro
+    command: [python, /configure.py]
+
+  relrag-s3:
+    image: chrislusf/seaweedfs-enterprise:4.59@sha256:74de74b80ef4e973e710f3050e49876b61e1cb7c6a5993a1d8808d4b219c3b54
+    depends_on:
+      s3-policy: {condition: service_completed_successfully}
+    volumes:
+      - trial-data:/data
+      - s3-config:/policy:ro
+    command: [server, -dir=/data, -ip=relrag-s3, -ip.bind=0.0.0.0,
+              -master.telemetry=false, -master.defaultReplication=000,
+              -master.volumeSizeLimitMB=128, -volume.max=32, -filer,
+              -s3, -s3.port=8333, -s3.config=/policy/s3.json, -s3.autoCreateBucket=false]
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'wget -qO- http://127.0.0.1:9333/cluster/status | grep -q Leader && nc -z 127.0.0.1 8333']
+
+  init-storage:
+    <<: *local
+    environment:
+      <<: *storage
+      RELRAG_PUBLIC_S3_ACCESS_KEY: local-bootstrap
+      RELRAG_PUBLIC_S3_SECRET_KEY: ${KB_S3_ADMIN_SECRET}
+    depends_on:
+      relrag-s3: {condition: service_healthy}
+    command: [python, -m, relrag.infrastructure.s3_ingestion.init_storage]
+
+  relrag-api:
+    <<: *local
+    build: .
+    environment:
+      <<: *app
+      RELRAG_OBO_HMAC_SECRET: ${KB_OBO_SECRET:?Generate development secrets}
+    depends_on:
+      enable-sync: {condition: service_completed_successfully}
+      init-storage: {condition: service_completed_successfully}
+    command: [sh, -ec, 'alembic upgrade head && python -m relrag.infrastructure.s3_ingestion.bootstrap && exec uvicorn relrag.main:create_relrag_app --factory --host 0.0.0.0 --port 8000']
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/v1/health/ready', timeout=3)"]
+
+  worker:
+    <<: *local
+    environment: *app
+    depends_on:
+      relrag-api: {condition: service_healthy}
+    command: [python, -m, relrag.infrastructure.s3_ingestion.app]
+
+  proxy-db:
+    image: *pg
+    environment:
+      POSTGRES_DB: gateway
+      POSTGRES_PASSWORD: ${KB_PROXY_PASSWORD:?Generate development secrets}
+    volumes: [proxy-data:/var/lib/postgresql]
+    healthcheck:
+      <<: *health
+      test: [CMD-SHELL, 'pg_isready -U postgres -d gateway']
+
+  litellm:
+    image: ${KB_LITELLM_IMAGE:-ghcr.io/berriai/litellm:1.103.1}
+    environment:
+      LITELLM_MASTER_KEY: ${KB_PROXY_KEY:?Generate development secrets}
+      DATABASE_URL: postgresql://postgres:${KB_PROXY_PASSWORD}@proxy-db:5432/gateway
+      LITELLM_LOCAL_MODEL_COST_MAP: "true"
+      LITELLM_TELEMETRY: "false"
+      STORE_MODEL_IN_DB: "false"
+    volumes: [./scripts/knowledge/litellm.yaml:/app/config.yaml:ro]
+    ports: ["127.0.0.1:${KB_GATEWAY_PORT:-4000}:4000"]
+    command: [--config=/app/config.yaml, --port, "4000"]
+    depends_on:
+      proxy-db: {condition: service_healthy}
+      relrag-api: {condition: service_healthy}
+    healthcheck:
+      <<: *health
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness', timeout=3)"]
+
+networks:
+  default:
+    internal: true
+volumes:
+  writer-data:
+  reader-data:
+  proxy-data:
+  s3-config:
+  trial-data:

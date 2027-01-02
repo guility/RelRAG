@@ -11,6 +11,7 @@ from relrag.application.use_cases.search.hybrid_search import (
 )
 from relrag.domain.exceptions import PermissionDenied
 from relrag.interfaces.api.errors import forbidden
+from relrag.interfaces.api.resources.knowledge import KnowledgeResource
 from relrag.interfaces.api.resources.search import (
     authorize_managed_search,
     parse_benchmark_embedding,
@@ -40,8 +41,9 @@ def _native_filters(filters: object) -> object:
 class VectorStoreSearchResource:
     """Expose RelRAG hybrid search as ``POST /v1/vector_stores/{id}/search``."""
 
-    def __init__(self, hybrid_search: HybridSearchUseCase) -> None:
+    def __init__(self, hybrid_search: HybridSearchUseCase, knowledge: KnowledgeResource | None = None) -> None:
         self._hybrid_search = hybrid_search
+        self._knowledge = knowledge
 
     async def on_post(
         self,
@@ -49,6 +51,7 @@ class VectorStoreSearchResource:
         resp: falcon.asgi.Response,
         vector_store_id: str,
     ) -> None:
+        req.context.knowledge_profile = self._knowledge is not None
         user = getattr(req.context, "user", None)
         if not user:
             resp.status = falcon.HTTP_401
@@ -65,8 +68,12 @@ class VectorStoreSearchResource:
             body = await req.get_media()
             if not isinstance(body, dict):
                 raise ValueError("request body must be a JSON object")
-            query_value = body.get("query")
-            query = query_value[0] if isinstance(query_value, list) and query_value else query_value
+            # Old clients sent allow_managed. Only signed delegation can grant it.
+            if body.keys() - {"query", "filters", "rewrite_query", "ranking_options", "max_num_results", "allow_managed"}:
+                raise ValueError("unsupported Vector Store parameter")
+            if body.get("rewrite_query") is not None and body["rewrite_query"] is not False:
+                raise ValueError("query rewriting is not supported")
+            query = body.get("query")
             # LiteLLM forwards omitted optional parameters as JSON null.
             count = body.get("max_num_results")
             if count is None:
@@ -74,11 +81,14 @@ class VectorStoreSearchResource:
             ranking = body.get("ranking_options")
             if ranking is not None and not isinstance(ranking, dict):
                 raise ValueError("ranking_options must be an object")
+            if ranking and (ranking.keys() - {"ranker", "relrag"} or ranking.get("ranker", "auto") != "auto"):
+                raise ValueError("unsupported ranking option")
             options = (ranking or {}).get("relrag", {})
             if not isinstance(options, dict) or options.keys() - {
                 "retrieval_mode",
                 "use_query_instruction",
                 "ef_search",
+                "trigram_rerank_limit",
                 "trace_search",
                 "benchmark_embedding",
             }:
@@ -101,6 +111,11 @@ class VectorStoreSearchResource:
             resp.media = {"error": str(exc)}
             return
 
+        if self._knowledge:
+            page = await self._knowledge.search(req, collection_id, body, filters, count, vector=True)
+            if page is not None:
+                resp.media = page
+                return
         try:
             results = await self._hybrid_search.execute(
                 user.user_id,

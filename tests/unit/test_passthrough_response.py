@@ -103,12 +103,18 @@ def test_errors_and_binary_previews(client):
 
 
 @pytest.mark.parametrize(
-    "path", ["/v1/vector_stores/id/search", "/v1/collections/id/permissions", "/health"]
+    "path", ["/v1/collections/id/permissions", "/health"]
 )
 def test_standard_routes_unchanged(client, path):
     result = client.simulate_get(path, headers=PREFER)
     assert result.json == PAYLOAD
     assert "cache-control" not in result.headers
+
+
+def test_vector_store_is_private_even_with_binary_preference(client):
+    response = client.simulate_get("/v1/vector_stores/id/search", headers=PREFER)
+    assert response.json == PAYLOAD
+    assert response.headers["cache-control"] == "private, no-store"
 
 
 @pytest.mark.parametrize("view,code", [("denied", "PERMISSION_DENIED"), ("invalid", "VALIDATION_ERROR"), ("offline", "embeddings_unavailable")])
@@ -130,4 +136,6 @@ def test_existing_api_error_keeps_details_and_code():
 
     body = {"error": {"code": "VALIDATION_ERROR", "message": "Invalid", "details": {"field": "format"}}}
     assert native_error(400, body) == body
-    assert native_error(500, {"error": "internal database details"})["error"]["message"] == "Internal Server Error"
+    error = native_error(500, {"error": "internal database details"})["error"]
+    assert isinstance(error, dict)
+    assert error["message"] == "Internal Server Error"
