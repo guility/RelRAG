@@ -3,8 +3,10 @@
 from uuid import UUID
 
 from psycopg import AsyncConnection
+from psycopg.sql import SQL
 
 from relrag.domain.entities import Document
+from relrag.infrastructure.persistence.postgres.managed_files import unmanaged_document
 
 
 class PostgresDocumentRepository:
@@ -13,12 +15,18 @@ class PostgresDocumentRepository:
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def get_by_id(self, document_id: UUID, include_deleted: bool = False) -> Document | None:
+    async def get_by_id(
+        self, document_id: UUID, include_deleted: bool = False, *, public_collection: UUID | None = None
+    ) -> Document | None:
         """Get document by id."""
         q = "SELECT id, content, source_hash, created_at, updated_at, deleted_at FROM document WHERE id = %s"
         if not include_deleted:
             q += " AND deleted_at IS NULL"
-        cur = await self._conn.execute(q, (document_id,))
+        params: list[object] = [document_id]
+        if public_collection is not None:
+            q += " AND " + unmanaged_document(pack=False)
+            params.append([public_collection])
+        cur = await self._conn.execute(q, params)
         r = await cur.fetchone()
         if not r:
             return None
@@ -61,16 +69,16 @@ class PostgresDocumentRepository:
         conditions = []
         _params: list[object] = []
         if not include_deleted:
-            conditions.append("deleted_at IS NULL")
+            conditions.append(SQL("deleted_at IS NULL"))
         if cursor:
-            conditions.append("id > %s")
+            conditions.append(SQL("id > %s"))
             _params.append(UUID(cursor))
-        where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
+        where = SQL(" WHERE ") + SQL(" AND ").join(conditions) if conditions else SQL("")
         params = tuple(_params) + (limit + 1,)
-        q = (
+        q = SQL(
             "SELECT id, content, source_hash, created_at, updated_at, deleted_at "
-            f"FROM document{where} ORDER BY id LIMIT %s"
-        )
+            "FROM document{} ORDER BY id LIMIT %s"
+        ).format(where).as_string()
         cur = await self._conn.execute(q, params)
         rows = await cur.fetchall()
         docs = [

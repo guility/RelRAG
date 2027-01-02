@@ -13,6 +13,14 @@ class CollectionRepository(Protocol):
         self, collection_id: UUID, include_deleted: bool = False
     ) -> Collection | None: ...
 
+    async def get_search_classification(self, collection_id: UUID) -> str | None: ...
+
+    async def list_public_search_indexes(self) -> list[UUID]: ...
+
+    async def list_by_subject(
+        self, subject: str, *, cursor: str | None = None, limit: int = 20
+    ) -> tuple[list[Collection], str | None]: ...
+
     async def list(
         self,
         *,

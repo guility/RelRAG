@@ -3,6 +3,7 @@
 from datetime import UTC
 from uuid import UUID, uuid4
 
+from relrag.application.ports import UnitOfWorkFactory
 from relrag.domain.entities import Collection, Permission
 from relrag.domain.exceptions import NotFound
 
@@ -10,7 +11,7 @@ from relrag.domain.exceptions import NotFound
 class CreateCollectionUseCase:
     """Create collection with configuration and assign admin to creator."""
 
-    def __init__(self, unit_of_work_factory: type) -> None:
+    def __init__(self, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._uow_factory = unit_of_work_factory
 
     async def execute(

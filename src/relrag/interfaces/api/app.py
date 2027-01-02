@@ -18,7 +18,7 @@ def create_app(
     configurations_resource: ConfigurationsResource,
     search_resource: SearchResource,
     health_resource: HealthResource,
-) -> App:
+) -> App[falcon.asgi.Request, falcon.asgi.Response]:
     """Create Falcon ASGI app with routes."""
     app = falcon.asgi.App()
     app.add_route("/v1/health", health_resource)

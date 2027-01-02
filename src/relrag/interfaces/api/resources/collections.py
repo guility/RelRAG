@@ -4,6 +4,7 @@ from uuid import UUID
 
 import falcon.asgi
 
+from relrag.application.ports import PermissionChecker, UnitOfWorkFactory
 from relrag.application.use_cases.collection.create_collection import CreateCollectionUseCase
 from relrag.domain.exceptions import NotFound
 from relrag.domain.value_objects import PermissionAction
@@ -12,7 +13,7 @@ from relrag.domain.value_objects import PermissionAction
 class CollectionsResource:
     """GET/POST /v1/collections - list and create collections."""
 
-    def __init__(self, create_collection: CreateCollectionUseCase, unit_of_work_factory: type) -> None:
+    def __init__(self, create_collection: CreateCollectionUseCase, unit_of_work_factory: UnitOfWorkFactory) -> None:
         self._create_collection = create_collection
         self._uow_factory = unit_of_work_factory
 
@@ -87,7 +88,7 @@ class CollectionsResource:
 class CollectionResource:
     """GET /v1/collections/{id} - get collection."""
 
-    def __init__(self, unit_of_work_factory: type, permission_checker) -> None:
+    def __init__(self, unit_of_work_factory: UnitOfWorkFactory, permission_checker: PermissionChecker) -> None:
         self._uow_factory = unit_of_work_factory
         self._permission_checker = permission_checker
 

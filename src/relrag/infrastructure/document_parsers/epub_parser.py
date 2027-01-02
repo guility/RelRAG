@@ -1,8 +1,6 @@
 """Parser for .epub (e-book)."""
 
 import io
-import re
-from html import unescape
 from pathlib import Path
 
 from ebooklib import epub
@@ -10,9 +8,12 @@ from ebooklib.epub import EpubBook
 
 from relrag.domain.value_objects import PropertyType
 from relrag.infrastructure.document_parsers.base import ParseResult
+from relrag.infrastructure.document_parsers.html_parser import extract_html
+from relrag.infrastructure.document_parsers.inline_images import relative_asset
 from relrag.infrastructure.document_parsers.metadata_keys import (
     normalize_value_for_storage,
 )
+from relrag.infrastructure.document_parsers.vision import ImageReader
 
 
 def _get_dc(book: EpubBook, key: str) -> str | None:
@@ -27,22 +28,34 @@ def _get_dc(book: EpubBook, key: str) -> str | None:
     return str(v) if v else None
 
 
-def parse_epub(data: bytes, filename: str | None = None) -> ParseResult:
+def parse_epub(data: bytes, filename: str | None = None, *, images: ImageReader | None = None) -> ParseResult:
     """Extract text from chapters and metadata from .epub."""
     try:
         book = epub.read_epub(io.BytesIO(data))
     except Exception as e:
         raise ValueError(f"Invalid or corrupted epub file: {e}") from e
     parts: list[str] = []
-    for item in book.get_items():
+
+    assets = {
+        item.get_name(): item.get_content() for item in book.get_items()
+        if images and item.media_type.startswith("image/")
+    }
+
+    chapters = [book.get_item_with_id(ref[0]) for ref in book.spine] or book.get_items()
+    for item in chapters:
+        if item is None:
+            continue
         if item.get_type() == 9:  # ITEM_DOCUMENT
             try:
                 html = item.get_content().decode("utf-8", errors="replace")
             except Exception:
                 continue
-            text = re.sub(r"<[^>]+>", " ", html)
-            text = unescape(text)
-            text = " ".join(text.split())
+
+            def lookup(ref: str, name: str = item.get_name()) -> bytes | None:
+                return assets.get(relative_asset(name, ref) or "")
+
+            extractor = extract_html(html, images, lookup)
+            text = extractor.text()
             if text:
                 parts.append(text)
     text = "\n\n".join(parts) if parts else " "

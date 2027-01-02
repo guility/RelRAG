@@ -7,6 +7,14 @@ class RelRAGError(Exception):
     pass
 
 
+class EmbeddingsUnavailable(RuntimeError):
+    """Temporary provider failure, distinct from a successful empty search."""
+
+
+class VisionUnavailable(RelRAGError):
+    """Sanitized gateway failure that must not lead to a partial index."""
+
+
 class PermissionDenied(RelRAGError):
     """User does not have permission for the requested action."""
 
@@ -17,6 +25,10 @@ class NotFound(RelRAGError):
     """Requested resource was not found."""
 
     pass
+
+
+class EmbeddingSpaceMismatch(RelRAGError):
+    """Existing vectors are incompatible with the active document embedding profile."""
 
 
 class DuplicateDocument(RelRAGError):

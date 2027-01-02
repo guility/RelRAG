@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from relrag.application.ports import PermissionChecker
+from relrag.application.ports import PermissionChecker, UnitOfWorkFactory
 from relrag.domain.entities import Permission
 from relrag.domain.exceptions import NotFound, PermissionDenied
 from relrag.domain.value_objects import PermissionAction
@@ -14,7 +14,7 @@ class AssignPermissionUseCase:
 
     def __init__(
         self,
-        unit_of_work_factory: type,
+        unit_of_work_factory: UnitOfWorkFactory,
         permission_checker: PermissionChecker,
     ) -> None:
         self._uow_factory = unit_of_work_factory

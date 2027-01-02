@@ -1,17 +1,26 @@
 """Document API resources."""
 
+import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
+from pathlib import Path
 from urllib.parse import unquote_to_bytes
 from uuid import UUID
 
 import falcon.asgi
 
-from relrag.application.dto.document_dto import DocumentCreateInput, DocumentOutput
+from relrag.application.dto.document_dto import (
+    DocumentCreateInput,
+    DocumentOutput,
+    vision_index_key,
+)
+from relrag.application.dto.parsed_document import ParseFile
 from relrag.application.use_cases.document.get_document import GetDocumentUseCase
 from relrag.application.use_cases.document.load_document import LoadDocumentUseCase
-from relrag.domain.exceptions import NotFound, PermissionDenied, ValidationError
-from relrag.infrastructure.document_parsers import parse_file
+from relrag.config import get_settings
+from relrag.domain.exceptions import NotFound, PermissionDenied, ValidationError, VisionUnavailable
+from relrag.interfaces.api.errors import APIError, forbidden, unavailable
 
 # RFC 5987: filename*=charset''percent-encoded (two single quotes)
 _FILENAME_STAR_RFC5987 = re.compile(r"([\w-]+)''(.+)")
@@ -76,16 +85,42 @@ def _get_part_filename(part: object, fallback_index: int) -> str:
     return decoded if decoded else f"file_{fallback_index}"
 
 
-def _sse_event(event: str, data: dict) -> bytes:
+def _sse_event(event: str, data: dict[str, object]) -> bytes:
     """Format one Server-Sent Event (event + data)."""
     payload = json.dumps(data, ensure_ascii=False)
-    return f"event: {event}\ndata: {payload}\n\n".encode("utf-8")
+    return f"event: {event}\ndata: {payload}\n\n".encode()
+
+
+async def _load_file(
+    parse_file: ParseFile,
+    loader: LoadDocumentUseCase, user_id: str, collection_id: UUID, data: bytes,
+    filename: str, properties: dict[str, tuple[str, str]] | None = None,
+) -> DocumentOutput:
+    if get_settings().vision_model:
+        # The final write check is still required if access changes during inference.
+        await loader.require_write(user_id, collection_id)
+    parsed = await asyncio.to_thread(parse_file, data, filename=filename, content_type=None)
+    if properties is None:
+        properties = {k: (v[0], v[1].value) for k, v in parsed.properties.items()}
+    return await loader.execute(
+        user_id,
+        DocumentCreateInput(
+            collection_id=collection_id,
+            content=parsed.text or " ",
+            properties=properties,
+            source_hash=vision_index_key(
+                parsed.image_source_hash, str(get_settings().parser_version), Path(filename).suffix
+            ) if parsed.image_source_hash else None,
+            source_segments=parsed.source_segments,
+        ),
+    )
 
 
 class DocumentsResource:
     """POST /v1/documents - create document (JSON or multipart with files)."""
 
-    def __init__(self, load_document: LoadDocumentUseCase) -> None:
+    def __init__(self, load_document: LoadDocumentUseCase, parser: ParseFile) -> None:
+        self._parse_file = parser
         self._load_document = load_document
 
     async def on_post(self, req: falcon.asgi.Request, resp: falcon.asgi.Response) -> None:
@@ -112,22 +147,22 @@ class DocumentsResource:
             return
 
         try:
-            result = await self._load_document.execute(
-                user.user_id,
-                DocumentCreateInput(
-                    collection_id=collection_id,
-                    content=content,
-                    properties=properties,
-                ),
-            )
+            if get_settings().vision_model and isinstance(content, str) and "data:image/" in content.lower():
+                result = await _load_file(
+                    self._parse_file, self._load_document, user.user_id, collection_id, content.encode(), "content.md", properties
+                )
+            else:
+                result = await self._load_document.execute(
+                    user.user_id, DocumentCreateInput(collection_id, content, properties)
+                )
             resp.media = _document_to_dict(result)
             resp.status = falcon.HTTP_201
         except PermissionDenied:
-            resp.status = falcon.HTTP_403
-            resp.media = {"error": "Permission denied"}
-        except ValidationError as e:
-            resp.status = falcon.HTTP_400
-            resp.media = {"error": str(e)}
+            raise forbidden() from None
+        except VisionUnavailable as e:
+            raise unavailable(str(e)) from None
+        except (ValidationError, ValueError) as e:
+            raise APIError(falcon.HTTP_400, "VALIDATION_ERROR", str(e)) from None
 
     async def _handle_multipart(
         self, req: falcon.asgi.Request, resp: falcon.asgi.Response, user_id: str
@@ -168,27 +203,16 @@ class DocumentsResource:
             resp.status = falcon.HTTP_400
             resp.media = {"error": "Invalid collection_id"}
             return
-        created: list[dict] = []
-        errors: list[dict] = []
+        created: list[dict[str, object]] = []
+        errors: list[dict[str, object]] = []
         for data, filename in files:
             try:
-                parsed = parse_file(data, filename=filename, content_type=None)
-                props = {k: (v[0], v[1].value) for k, v in parsed.properties.items()}
-                out = await self._load_document.execute(
-                    user_id,
-                    DocumentCreateInput(
-                        collection_id=collection_id,
-                        content=parsed.text or " ",
-                        properties=props,
-                    ),
-                )
+                out = await _load_file(self._parse_file, self._load_document, user_id, collection_id, data, filename)
                 created.append(_document_to_dict(out))
-            except ValueError as e:
+            except (ValueError, VisionUnavailable) as e:
                 errors.append({"filename": filename, "error": str(e)})
             except PermissionDenied:
-                resp.status = falcon.HTTP_403
-                resp.media = {"error": "Permission denied"}
-                return
+                raise forbidden() from None
             except ValidationError as e:
                 errors.append({"filename": filename, "error": str(e)})
         resp.media = {"documents": created, "errors": errors}
@@ -198,7 +222,8 @@ class DocumentsResource:
 class DocumentsStreamResource:
     """POST /v1/documents/stream - create documents from multipart, stream progress via SSE."""
 
-    def __init__(self, load_document: LoadDocumentUseCase) -> None:
+    def __init__(self, load_document: LoadDocumentUseCase, parser: ParseFile) -> None:
+        self._parse_file = parser
         self._load_document = load_document
 
     async def on_post(self, req: falcon.asgi.Request, resp: falcon.asgi.Response) -> None:
@@ -260,11 +285,11 @@ class DocumentsStreamResource:
 
     async def _stream_upload_events(
         self, user_id: str, collection_id: UUID, files: list[tuple[bytes, str]]
-    ):
+    ) -> AsyncIterator[bytes]:
         """Async generator yielding SSE events: progress (per file) then done."""
         total = len(files)
-        created: list[dict] = []
-        errors: list[dict] = []
+        created: list[dict[str, object]] = []
+        errors: list[dict[str, object]] = []
 
         for index, (data, filename) in enumerate(files):
             yield _sse_event(
@@ -277,16 +302,7 @@ class DocumentsStreamResource:
                 },
             )
             try:
-                parsed = parse_file(data, filename=filename, content_type=None)
-                props = {k: (v[0], v[1].value) for k, v in parsed.properties.items()}
-                out = await self._load_document.execute(
-                    user_id,
-                    DocumentCreateInput(
-                        collection_id=collection_id,
-                        content=parsed.text or " ",
-                        properties=props,
-                    ),
-                )
+                out = await _load_file(self._parse_file, self._load_document, user_id, collection_id, data, filename)
                 created.append(_document_to_dict(out))
                 yield _sse_event(
                     "progress",
@@ -303,7 +319,7 @@ class DocumentsStreamResource:
                     {"message": "Permission denied", "filename": filename},
                 )
                 return
-            except ValueError as e:
+            except (ValueError, VisionUnavailable) as e:
                 errors.append({"filename": filename, "error": str(e)})
                 yield _sse_event(
                     "progress",
@@ -376,11 +392,11 @@ class DocumentResource:
             resp.media = {"error": "Permission denied"}
 
 
-def _document_to_dict(d: DocumentOutput) -> dict:
+def _document_to_dict(d: DocumentOutput) -> dict[str, object]:
     return {
         "id": str(d.id),
         "content": d.content,
-        "source_hash": d.source_hash.hex(),
+        "source_hash": d.original_hash.hex(),
         "created_at": d.created_at.isoformat(),
         "updated_at": d.updated_at.isoformat(),
         "deleted_at": d.deleted_at.isoformat() if d.deleted_at else None,

@@ -13,3 +13,4 @@ class Chunk:
     content: str
     embedding: list[float]
     position: int
+    source_location: dict[str, object] | None = None

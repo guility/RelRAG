@@ -4,6 +4,7 @@ from uuid import UUID
 
 import falcon.asgi
 
+from relrag.application.ports import PermissionChecker, UnitOfWorkFactory
 from relrag.application.use_cases.permission.assign_permission import AssignPermissionUseCase
 from relrag.application.use_cases.permission.revoke_permission import RevokePermissionUseCase
 from relrag.domain.exceptions import NotFound, PermissionDenied
@@ -14,8 +15,8 @@ class PermissionsResource:
 
     def __init__(
         self,
-        unit_of_work_factory: type,
-        permission_checker,
+        unit_of_work_factory: UnitOfWorkFactory,
+        permission_checker: PermissionChecker,
         assign_permission: AssignPermissionUseCase,
     ) -> None:
         self._uow_factory = unit_of_work_factory

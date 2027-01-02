@@ -4,13 +4,17 @@
 services:
   relrag-api:
     build: .
-    env_file: .env.example
+    env_file:
+      - .env.example
+      - path: .env
+        required: false
     command: sh -c "alembic upgrade head && exec uvicorn relrag.main:create_relrag_app --factory --host 0.0.0.0 --port 8000"
     ports:
       - "8000:8000"
     environment:
       # Переопределения для Docker-сети (остальное из env_file)
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/relrag
+      EMBEDDING_QUERY_INSTRUCTION:
       KEYCLOAK_URL: http://keycloak:8080
       CORS_ORIGINS: http://localhost:8081,http://127.0.0.1:8081,http://relrag-app:8081
     depends_on:

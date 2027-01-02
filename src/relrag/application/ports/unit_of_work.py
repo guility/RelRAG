@@ -1,9 +1,10 @@
 """Unit of Work port - transactional boundary."""
 
-from collections.abc import AsyncIterator
-from typing import Protocol
+from contextlib import AbstractAsyncContextManager
+from typing import TYPE_CHECKING, Protocol
+from uuid import UUID
 
-from relrag.application.ports.repositories.chunk_repository import ChunkRepository
+from relrag.application.ports.repositories.chunk_repository import ChunkIdentity, ChunkRepository
 from relrag.application.ports.repositories.collection_repository import (
     CollectionRepository,
 )
@@ -19,6 +20,10 @@ from relrag.application.ports.repositories.property_repository import (
     PropertyRepository,
 )
 from relrag.application.ports.repositories.role_repository import RoleRepository
+from relrag.application.use_cases.document.file_chunks import FileProfile
+
+if TYPE_CHECKING:
+    from relrag.application.use_cases.document.load_document import IndexSource
 
 
 class UnitOfWork(Protocol):
@@ -48,6 +53,25 @@ class UnitOfWork(Protocol):
     @property
     def roles(self) -> RoleRepository: ...
 
+    async def lock_index_target(
+        self, collection_id: UUID, source_hash: bytes, pack_id: UUID | None
+    ) -> None: ...
+
+    async def file_profile(self, file_id: UUID, *, lock: bool) -> FileProfile | None: ...
+
+    async def reusable_chunks(
+        self, source: "IndexSource", collection_id: UUID, document_prefix: str
+    ) -> dict[str, UUID]: ...
+
+    async def copy_vectors(
+        self, source: "IndexSource", collection_id: UUID, pack_id: UUID, copies: list[ChunkIdentity]
+    ) -> None: ...
+
+    async def publish_extraction(
+        self, source: "IndexSource", collection_id: UUID, document_id: UUID, *,
+        reindex: bool = False, built: bool = False
+    ) -> None: ...
+
     async def commit(self) -> None: ...
 
     async def rollback(self) -> None: ...
@@ -56,4 +80,4 @@ class UnitOfWork(Protocol):
 class UnitOfWorkFactory(Protocol):
     """Factory for creating UnitOfWork instances."""
 
-    async def __call__(self) -> AsyncIterator[UnitOfWork]: ...
+    def __call__(self) -> AbstractAsyncContextManager[UnitOfWork]: ...

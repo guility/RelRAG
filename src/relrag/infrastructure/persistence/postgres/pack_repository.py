@@ -4,7 +4,9 @@ from uuid import UUID
 
 from psycopg import AsyncConnection
 
+from relrag.config import get_settings
 from relrag.domain.entities import Pack
+from relrag.domain.exceptions import EmbeddingSpaceMismatch
 
 
 class PostgresPackRepository:
@@ -15,10 +17,11 @@ class PostgresPackRepository:
 
     async def get_by_id(self, pack_id: UUID, include_deleted: bool = False) -> Pack | None:
         """Get pack by id."""
-        q = "SELECT id, document_id, created_at, updated_at, deleted_at FROM pack WHERE id = %s"
-        if not include_deleted:
-            q += " AND deleted_at IS NULL"
-        cur = await self._conn.execute(q, (pack_id,))
+        cur = await self._conn.execute(
+            """SELECT id, document_id, created_at, updated_at, deleted_at
+               FROM pack WHERE id = %s AND (%s OR deleted_at IS NULL)""",
+            (pack_id, include_deleted),
+        )
         r = await cur.fetchone()
         if not r:
             return None
@@ -40,29 +43,27 @@ class PostgresPackRepository:
         include_deleted: bool = False,
     ) -> tuple[list[Pack], str | None]:
         """List packs with optional filters."""
-        conditions = []
-        _params: list[object] = []
-        if not include_deleted:
-            conditions.append("p.deleted_at IS NULL")
-        if document_id:
-            conditions.append("p.document_id = %s")
-            _params.append(document_id)
-        if collection_id:
-            conditions.append(
-                "EXISTS (SELECT 1 FROM pack_collection pc "
-                "WHERE pc.pack_id = p.id AND pc.collection_id = %s)"
-            )
-            _params.append(collection_id)
-        if cursor:
-            conditions.append("p.id > %s")
-            _params.append(UUID(cursor))
-        where = " WHERE " + " AND ".join(conditions) if conditions else ""
-        params = tuple(_params) + (limit + 1,)
-        q = (
-            "SELECT p.id, p.document_id, p.created_at, p.updated_at, p.deleted_at "
-            f"FROM pack p{where} ORDER BY p.id LIMIT %s"
+        cur = await self._conn.execute(
+            """SELECT p.id, p.document_id, p.created_at, p.updated_at, p.deleted_at
+               FROM pack p
+               WHERE (%(include_deleted)s OR p.deleted_at IS NULL)
+                 AND (%(document_id)s::uuid IS NULL OR p.document_id = %(document_id)s)
+                 AND (%(collection_id)s::uuid IS NULL OR EXISTS (
+                     SELECT 1 FROM pack_collection pc
+                     WHERE pc.pack_id = p.id AND pc.collection_id = %(collection_id)s
+                 ))
+                 AND (%(cursor)s::uuid IS NULL OR p.id > %(cursor)s)
+               ORDER BY p.id LIMIT %(limit)s""",
+            {
+                "include_deleted": include_deleted,
+                "document_id": document_id,
+                "collection_id": collection_id,
+                "cursor": UUID(cursor) if cursor else None,
+                "limit": limit + 1,
+            },
+            # Let the planner remove unused filters for each document and collection scope.
+            prepare=False,
         )
-        cur = await self._conn.execute(q, params)
         rows = await cur.fetchall()
         packs = [
             Pack(
@@ -111,7 +112,23 @@ class PostgresPackRepository:
         await self._conn.execute("DELETE FROM pack WHERE id = %s", (pack_id,))
 
     async def add_to_collection(self, pack_id: UUID, collection_id: UUID) -> None:
-        """Add pack to collection (M:N)."""
+        """Do not link a duplicate upload to vectors produced by a different model."""
+        profile = get_settings()
+        current = await self._conn.execute(
+            """SELECT p.id FROM pack p
+               WHERE p.id=%s AND (p.embedding_space=%s OR (
+                   p.embedding_space IS NULL AND %s AND EXISTS (
+                       SELECT 1 FROM pack_collection pc
+                       JOIN collection col ON col.id=pc.collection_id
+                       JOIN configuration cfg ON cfg.id=col.configuration_id
+                       WHERE pc.pack_id=p.id AND cfg.embedding_model=%s AND cfg.embedding_dimensions=%s
+                   )
+               )) FOR SHARE OF p""",
+            (pack_id, profile.embedding_space, profile.accept_legacy_embeddings,
+             profile.embedding_model, profile.embedding_dimensions),
+        )
+        if not await current.fetchone():
+            raise EmbeddingSpaceMismatch()
         await self._conn.execute(
             "INSERT INTO pack_collection (pack_id, collection_id) VALUES (%s, %s) "
             "ON CONFLICT DO NOTHING",

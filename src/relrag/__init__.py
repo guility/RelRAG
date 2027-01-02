@@ -1,3 +1,3 @@
 """RelRAG - RAG and full-text search framework around PostgreSQL 18 and pgvector."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"

@@ -10,7 +10,7 @@ class DocumentRepository(Protocol):
     """Port for document persistence."""
 
     async def get_by_id(
-        self, document_id: UUID, include_deleted: bool = False
+        self, document_id: UUID, include_deleted: bool = False, *, public_collection: UUID | None = None
     ) -> Document | None: ...
 
     async def get_by_source_hash(self, source_hash: bytes) -> Document | None: ...
